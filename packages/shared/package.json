@@ -1,0 +1,24 @@
+{
+  "name": "@mockora/shared",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
+    "test": "tsx --test src/defaults.test.ts src/script-validate.test.ts src/editor-fields.test.ts src/folders.test.ts src/body-format.test.ts src/headers.test.ts src/sharing.test.ts src/route-path.test.ts"
+  }
+}

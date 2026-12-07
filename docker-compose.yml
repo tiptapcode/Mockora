@@ -1,0 +1,135 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mockora}
+      POSTGRES_DB: ${POSTGRES_DB:-mockora}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - mockora-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mockora} -d ${POSTGRES_DB:-mockora}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mockora
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - mockora-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - mockora
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: mockora-api:${MOCKORA_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      MOCKORA_DATA_DIR: /data
+      MOCKORA_PUBLIC_HOST: ${MOCKORA_PUBLIC_HOST:-localhost}
+      # DV-5: inside the compose network the hosts are postgres / redis. Set the
+      # MOCKORA_COMPOSE_* values when the same .env also holds host (localhost)
+      # URLs for npm run dev; otherwise DATABASE_URL / REDIS_URL are used as before.
+      # Do not hardcode credentials here.
+      DATABASE_URL: ${MOCKORA_COMPOSE_DATABASE_URL:-${DATABASE_URL}}
+      REDIS_URL: ${MOCKORA_COMPOSE_REDIS_URL:-${REDIS_URL:-redis://redis:6379}}
+      MOCKORA_REDIS_CHANNEL: mockora:cache
+      PG_POOL_MAX: "20"
+      # Sharing and email (docs/configuration.md). Values come from .env;
+      # nothing secret is written here.
+      MOCKORA_PUBLIC_URL: ${MOCKORA_PUBLIC_URL:-}
+      MOCKORA_INVITE_TTL_HOURS: ${MOCKORA_INVITE_TTL_HOURS:-}
+      MOCKORA_EMAIL_PROVIDER: ${MOCKORA_EMAIL_PROVIDER:-log}
+      MOCKORA_EMAIL_FROM: ${MOCKORA_EMAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MOCKORA_SES_REGION: ${MOCKORA_SES_REGION:-}
+      AWS_REGION: ${AWS_REGION:-}
+      MOCKORA_SES_CONFIGURATION_SET: ${MOCKORA_SES_CONFIGURATION_SET:-}
+    volumes:
+      - mockora-data:/data
+    ports:
+      - "${MOCKORA_API_PORT:-4000}:4000"
+      - "${MOCKORA_MOCK_PORT_START:-4010}-${MOCKORA_MOCK_PORT_END:-4050}:4010-4050"
+      - "${MOCKORA_GRPC_PORT_START:-5010}-${MOCKORA_GRPC_PORT_END:-5050}:5010-5050"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - mockora
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: mockora-web:${MOCKORA_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      MOCKORA_API_URL: http://api:4000
+    ports:
+      - "${MOCKORA_WEB_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - mockora
+
+volumes:
+  mockora-data:
+  mockora-postgres:
+  mockora-redis:
+
+networks:
+  mockora:
+    driver: bridge

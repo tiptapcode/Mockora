@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Mockora">
+  <defs>
+    <linearGradient id="arc" x1="72" y1="0" x2="440" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dffb3"/>
+      <stop offset="100%" stop-color="#c6f56f"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="#0c1210"/>
+  <!-- Bold geometric M resting on the arc -->
+  <path
+    fill="#e8f2ec"
+    d="M108 348V148h46l72 132 60-108 60 108 72-132h46v200h-46V232l-56 100h-40l-56-100-56 100h-40L154 232v116z"
+  />
+  <path
+    fill="none"
+    stroke="url(#arc)"
+    stroke-width="40"
+    stroke-linecap="round"
+    d="M88 368c72 52 264 52 336 0"
+  />
+</svg>

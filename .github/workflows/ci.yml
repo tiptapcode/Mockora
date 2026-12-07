@@ -1,0 +1,135 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# These jobs never launch Electron, so `npm ci` must not download its binary:
+# a transient 504 from the Electron download host failed the build job on
+# aae4578 before lint/typecheck/build ran. Only the packaging job needs it.
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+jobs:
+  test:
+    name: Unit + integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - name: Run npm test
+        run: npm test
+        env:
+          # MCP live smoke (real API + stdio bundle) must run, never skip
+          MOCKORA_REQUIRE_LIVE: "1"
+
+  integration:
+    # N-3: the Postgres / Redis suites (fencing, lease, X28, X41, EN-41,
+    # Postgres-mode D-1/D-3) against real service containers. With
+    # MOCKORA_REQUIRE_INTEGRATION=1 a suite that would skip fails the job.
+    name: Integration (Postgres 16 + Redis 7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mockora
+          POSTGRES_DB: mockora
+          # throwaway CI container on the job network: no password at all
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mockora -d mockora"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      MOCKORA_TEST_DATABASE_URL: postgres://mockora@127.0.0.1:5432/mockora
+      MOCKORA_TEST_REDIS_URL: redis://127.0.0.1:6379
+      MOCKORA_REQUIRE_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Integration suites (no Docker; service containers)
+        run: npm run test:integration -- --no-docker
+      # DV-1 live: dev:infra really brings up healthy Postgres + Redis with
+      # Docker (own compose project and free ports; fails if Docker is missing)
+      - name: DV-1 dev:infra live Docker test
+        run: npm run test:dv1
+
+  build:
+    name: Lint, typecheck, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build -w @mockora/api
+      - run: npm run build -w @mockora/web
+      - run: npm run build -w @mockora/desktop
+      - name: API HTTP smoke
+        run: node apps/api/scripts/smoke.mjs
+
+  desktop-smoke-linux:
+    name: Desktop packaged Linux (dir smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: [build, test]
+    if: github.event_name == 'pull_request'
+    env:
+      # packaging needs the real Electron binary
+      ELECTRON_SKIP_BINARY_DOWNLOAD: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # the Electron binary download is flaky (HTTP 504); retry once
+      - run: npm ci || (sleep 20 && npm ci)
+      - run: npm run build
+      - run: npm run build -w @mockora/desktop
+      - name: Stage + package dir
+        run: npm run package:dir -w @mockora/desktop
+      - name: Desktop layout smoke
+        run: npm run e2e:layout -w @mockora/desktop
+      # Debug aid only: uploading the whole unpacked app (~2,200 files) on every
+      # run with 90-day retention filled the Actions artifact quota and failed
+      # this job after the smoke had passed. Keep it for failed smokes, briefly.
+      - name: Upload unpackaged dir (on failure)
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockora-desktop-linux-dir
+          path: apps/desktop/release/*
+          if-no-files-found: warn
+          retention-days: 3

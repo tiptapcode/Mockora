@@ -1,0 +1,79 @@
+# Example production overrides:
+#   helm upgrade --install mockora ./deploy/helm/mockora -f values-production.yaml
+
+publicHost: mockora.example.com
+
+image:
+  registry: ghcr.io/tiptapcode
+  apiRepository: mockora-api
+  webRepository: mockora-web
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+web:
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+api:
+  replicaCount: 1
+  service:
+    mockPortStart: 4010
+    mockPortEnd: 4050
+    grpcPortStart: 5010
+    grpcPortEnd: 5050
+  persistence:
+    enabled: true
+    size: 20Gi
+    # storageClass: premium-rwo
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts:
+    - host: mockora.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: web
+  tls:
+    - secretName: mockora-tls
+      hosts:
+        - mockora.example.com
+
+mockLoadBalancer:
+  enabled: true
+
+# Bundled Postgres/Redis — supply credentials via --set or an existing Secret
+postgresql:
+  enabled: true
+  auth:
+    username: mockora
+    password: ""
+    database: mockora
+    # existingSecret: mockora-postgres-credentials
+  persistence:
+    size: 50Gi
+
+redis:
+  enabled: true
+  persistence:
+    size: 10Gi
+
+# Prefer managed DBs in production:
+# externalDatabaseUrl: ""   # set via sealed secret / CI, not committed values
+# externalRedisUrl: ""

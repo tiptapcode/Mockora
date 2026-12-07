@@ -1,0 +1,115 @@
+openapi: 3.0.3
+info:
+  title: Messaging sample
+  version: 1.0.0
+paths:
+  /messages:
+    post:
+      operationId: createMessage
+      summary: Create a text message
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageRequest'
+      responses:
+        '200':
+          description: Message sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateMessageResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              examples:
+                missingThread:
+                  $ref: '#/components/examples/MissingThread'
+        '429':
+          description: Too many requests
+          content:
+            application/json:
+              example:
+                success: false
+                code: 429
+                description: 'Too Many Requests: retry after 5'
+        default:
+          description: Unexpected error
+  /threads/{threadId}:
+    get:
+      summary: Get thread
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: The thread
+          content:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Thread'
+  /ping:
+    get:
+      responses:
+        '204':
+          description: No content
+components:
+  examples:
+    MissingThread:
+      value:
+        success: false
+        code: 400
+        description: 'Bad Request: thread not found'
+  schemas:
+    CreateMessageRequest:
+      type: object
+      required: [recipient_id, text]
+      properties:
+        recipient_id: { type: integer }
+        text: { type: string }
+    CreateMessageResponse:
+      type: object
+      properties:
+        success: { type: boolean, default: true }
+        result:
+          $ref: '#/components/schemas/Message'
+    Message:
+      allOf:
+        - $ref: '#/components/schemas/MessageBase'
+        - type: object
+          properties:
+            text: { type: string, example: Hello }
+            format:
+              type: string
+              enum: [markdown, html]
+            reply_to:
+              $ref: '#/components/schemas/Message'
+    MessageBase:
+      type: object
+      properties:
+        message_id: { type: integer, minimum: 1 }
+        date: { type: string, format: date-time }
+        thread:
+          $ref: '#/components/schemas/Thread'
+        sender:
+          oneOf:
+            - $ref: '#/components/schemas/User'
+            - $ref: '#/components/schemas/Thread'
+        edit_date:
+          type: integer
+          nullable: true
+    Thread:
+      type: object
+      xml: { name: thread }
+      properties:
+        id: { type: integer, example: 42 }
+        type: { type: string, enum: [private, group, channel] }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        is_service: { type: boolean }

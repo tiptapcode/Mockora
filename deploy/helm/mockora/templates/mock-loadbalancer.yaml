@@ -1,0 +1,38 @@
+{{- if and .Values.api.enabled .Values.mockLoadBalancer.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mockora.fullname" . }}-mocks
+  labels:
+    {{- include "mockora.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mocks
+  {{- with .Values.mockLoadBalancer.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  {{- if .Values.mockLoadBalancer.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.mockLoadBalancer.loadBalancerIP | quote }}
+  {{- end }}
+  selector:
+    {{- include "mockora.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    {{- $start := int .Values.api.service.mockPortStart }}
+    {{- $end := int .Values.api.service.mockPortEnd }}
+    {{- range until (int (add (sub $end $start) 1)) }}
+    - name: mock-{{ add $start . }}
+      port: {{ add $start . }}
+      targetPort: {{ add $start . }}
+      protocol: TCP
+    {{- end }}
+    {{- $gStart := int (.Values.api.service.grpcPortStart | default (add $start 1000)) }}
+    {{- $gEnd := int (.Values.api.service.grpcPortEnd | default (add $end 1000)) }}
+    {{- range until (int (add (sub $gEnd $gStart) 1)) }}
+    - name: grpc-{{ add $gStart . }}
+      port: {{ add $gStart . }}
+      targetPort: {{ add $gStart . }}
+      protocol: TCP
+    {{- end }}
+{{- end }}

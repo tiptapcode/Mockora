@@ -1,0 +1,51 @@
+{
+  "name": "@mockora/mcp",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "MCP server for Mockora: let AI coding agents manage mocks, routes, logs and record/replay cassettes through the Mockora API.",
+  "type": "module",
+  "bin": {
+    "mockora-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tiptapcode/Mockora.git",
+    "directory": "packages/mcp"
+  },
+  "keywords": [
+    "mcp",
+    "mockora",
+    "mock",
+    "api",
+    "cursor"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "mockora": {
+    "pluginPinMajor": 1
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:bundle": "node ../../scripts/check-mcp-bundle.mjs",
+    "test": "npm run build && npm run check:bundle && tsx --test test/tools.test.ts test/config.test.ts test/redact.test.ts && node --test test/live.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@mockora/shared": "0.1.0",
+    "tsup": "^9.0.0"
+  }
+}

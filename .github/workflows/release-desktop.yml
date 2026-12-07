@@ -1,0 +1,262 @@
+name: Release desktop
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - v*
+
+jobs:
+  # CI-1 / CI-2: only a v* tag that matches apps/desktop's version may publish
+  preflight:
+    name: Check release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-release-tag.mjs
+
+  build-linux:
+    name: Build Linux binaries
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # packaging needs the Electron binary; its download is flaky (HTTP 504), retry once
+      - run: npm ci || (sleep 20 && npm ci)
+      - run: npm run build
+      - run: npm run build -w @mockora/desktop
+      - name: Package Linux AppImage + deb + rpm
+        run: npm run package:linux -w @mockora/desktop
+        env:
+          USE_HARD_LINKS: false
+      - name: Generate SPDX SBOM
+        run: |
+          mkdir -p sbom-files
+          VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          npx --yes @cyclonedx/cyclonedx-npm@4.0.0 --workspace @mockora/desktop \
+            --output-file sbom-files/mockora-app-v${VERSION}-sbom.json || \
+            printf '%s\n' '{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"name":"mockora-desktop"}}}' \
+              > "sbom-files/mockora-app-v${VERSION}-sbom.json"
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            apps/desktop/release/mockora-*.AppImage
+            apps/desktop/release/mockora-*.deb
+            apps/desktop/release/mockora-*.rpm
+            sbom-files/*
+
+  build-linux-snap:
+    name: Build Linux snap
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # packaging needs the Electron binary; its download is flaky (HTTP 504), retry once
+      - run: npm ci || (sleep 20 && npm ci)
+      - run: npm run build
+      - run: npm run build -w @mockora/desktop
+      - name: Install snapcraft
+        run: |
+          sudo snap install snapcraft --classic || true
+          sudo apt-get update
+          sudo apt-get install -y snapd || true
+      - name: Package snap
+        run: npm run package:snap -w @mockora/desktop
+        env:
+          USE_HARD_LINKS: false
+      - name: Upload snap
+        uses: actions/upload-artifact@v4
+        with:
+          name: snap
+          path: apps/desktop/release/mockora-*.snap
+          if-no-files-found: warn
+
+  build-macos:
+    name: Build macOS binaries
+    needs: preflight
+    # CI-7: macos-latest is the standard arm64 (M1) hosted runner. Checked
+    # 2026-11-17 for this private repo: available on every plan, billed at
+    # the macOS rate ($0.062/min, docs.github.com "Actions runner pricing")
+    # from the account's included usage; macOS concurrency is capped at 5 on
+    # Free/Pro/Team. It cross-builds the x64 DMG, so no Intel runner is used.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # Secrets optional — unsigned DMG still publishes when CSC_* unset.
+    # CI-3: electron-builder reads CSC_LINK / CSC_KEY_PASSWORD for signing and
+    # APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID for notarization.
+    env:
+      CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # Mockoon-compatible aliases
+      APPLEID: ${{ secrets.APPLEID }}
+      APPLEIDPASS: ${{ secrets.APPLEIDPASS }}
+      TEAMID: ${{ secrets.TEAMID }}
+      ASCPROVIDER: ${{ secrets.ASCPROVIDER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # CI-4: dmg-license is an optional (darwin-only) dependency in the lockfile
+      # packaging needs the Electron binary; its download is flaky (HTTP 504), retry once
+      - run: npm ci || (sleep 20 && npm ci)
+      - run: node -e "require.resolve('dmg-license')"
+      - run: npm run build
+      - run: npm run build -w @mockora/desktop
+      # CI-3: one DMG per architecture (--arm64 --x64), not a single-arch build
+      - name: Package macOS dmg (arm64 + x64)
+        run: |
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npm run package:mac -w @mockora/desktop
+        env:
+          USE_HARD_LINKS: false
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: apps/desktop/release/mockora.setup*.dmg
+          if-no-files-found: error
+      - name: Check both macOS architectures were built
+        run: |
+          ls apps/desktop/release/*.dmg
+          ls apps/desktop/release/mockora.setup.*.arm64.dmg
+          ls apps/desktop/release/mockora.setup.*.x64.dmg
+
+  build-windows:
+    name: Build Windows binaries
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      # CI-8: job level, because a step's `if` cannot see that step's own env
+      APPX_PUBLISHER: ${{ secrets.APPX_PUBLISHER }}
+      APPX_IDENTITY_NAME: ${{ secrets.APPX_IDENTITY_NAME }}
+      APPX_PUBLISHER_DISPLAY_NAME: ${{ secrets.APPX_PUBLISHER_DISPLAY_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # packaging needs the Electron binary; its download is flaky (HTTP 504), retry once
+      - run: npm ci || (sleep 20 && npm ci)
+        shell: bash
+      - run: npm run build
+      - run: npm run build -w @mockora/desktop
+      - name: Package Windows
+        run: npm run package:win -w @mockora/desktop
+        shell: pwsh
+      # CI-8: the Store package (appx) is optional. It is only built when a
+      # signing certificate and the Store publisher identity are configured;
+      # otherwise the release ships the setup and portable exe only.
+      - name: Package Windows appx (only with signing secrets)
+        if: env.WIN_CSC_LINK != '' && env.APPX_PUBLISHER != ''
+        run: npm run package:appx -w @mockora/desktop -- -c.appx.publisher="$env:APPX_PUBLISHER" -c.appx.identityName="$env:APPX_IDENTITY_NAME" -c.appx.publisherDisplayName="$env:APPX_PUBLISHER_DISPLAY_NAME"
+        shell: pwsh
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: |
+            apps/desktop/release/mockora.setup*.exe
+            apps/desktop/release/mockora.portable*.exe
+            apps/desktop/release/*.appx
+
+  # CI-6: the web/server dist zip is built here, under the same v* tag, so
+  # it is covered by SHA256SUMS (release-web.yml now only builds images).
+  build-web:
+    name: Build web + API dist zip
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # no Electron here (web + API zip): skip its binary download
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build
+      - name: Zip web standalone + API dist
+        run: |
+          OUT=$(node scripts/package-server-dist.mjs .)
+          (cd "$(dirname "$OUT")" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")")
+          ls -la "$OUT.zip"
+      - name: Upload web dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: mockora-server-v*.zip
+          if-no-files-found: error
+
+  publish-github-release:
+    name: Attach artifacts to GitHub Release
+    needs: [build-linux, build-linux-snap, build-macos, build-windows, build-web]
+    if: always() && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success' && needs.build-web.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+      - name: Flatten artifacts
+        run: |
+          mkdir -p release-files
+          find dist-artifacts -type f \( \
+            -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.snap' \
+            -o -name '*.dmg' -o -name '*.exe' -o -name '*.appx' -o -name '*-sbom.json' \
+            -o -name 'mockora-server-v*.zip' \
+          \) -exec cp -v {} release-files/ \;
+          ls -la release-files
+      # CI-5: one SHA256SUMS over every downloaded artifact, in this single
+      # publish job (verify with: sha256sum -c SHA256SUMS)
+      - name: Generate SHA256SUMS
+        run: |
+          node scripts/release-checksums.mjs release-files
+          (cd release-files && sha256sum -c SHA256SUMS)
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

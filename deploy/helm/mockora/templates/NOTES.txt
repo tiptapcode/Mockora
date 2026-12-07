@@ -1,0 +1,27 @@
+Mockora has been installed.
+
+Studio UI:
+{{- if .Values.ingress.enabled }}
+  https://{{ (index .Values.ingress.hosts 0).host }}
+{{- else }}
+  kubectl port-forward svc/{{ include "mockora.fullname" . }}-web {{ .Values.web.service.port }}:{{ .Values.web.service.port }}
+  then open http://127.0.0.1:{{ .Values.web.service.port }}
+{{- end }}
+
+API (internal):
+  {{ include "mockora.fullname" . }}-api:{{ .Values.api.service.port }}
+
+Mock environment ports on the API service:
+  {{ .Values.api.service.mockPortStart }}-{{ .Values.api.service.mockPortEnd }}
+
+Control plane:
+  PostgreSQL {{ if .Values.postgresql.enabled }}(bundled StatefulSet; password via --set postgresql.auth.password or existingSecret){{ else if .Values.externalDatabaseUrl }}(external DATABASE_URL){{ else }}(file fallback — set postgresql.enabled or externalDatabaseUrl){{ end }}
+Data plane cache sync:
+  Redis {{ if .Values.redis.enabled }}(bundled StatefulSet pub/sub){{ else if .Values.externalRedisUrl }}(external REDIS_URL){{ else }}(local memory only){{ end }}
+
+Set `publicHost` to the hostname/IP clients use to reach those mock ports
+(e.g. LoadBalancer IP when mockLoadBalancer.enabled=true).
+
+Build images before install:
+  docker build -f Dockerfile.api -t {{ .Values.image.apiRepository }}:{{ .Values.image.tag }} .
+  docker build -f Dockerfile.web -t {{ .Values.image.webRepository }}:{{ .Values.image.tag }} .

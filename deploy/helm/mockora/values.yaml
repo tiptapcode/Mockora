@@ -1,0 +1,172 @@
+# Global
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+image:
+  registry: ""
+  pullPolicy: IfNotPresent
+  # Set to your registry images, e.g. ghcr.io/org/mockora-api:0.1.0
+  apiRepository: mockora-api
+  webRepository: mockora-web
+  tag: latest
+
+# Public host used in mock environment base URLs shown in the UI
+publicHost: mockora.local
+
+# Control-plane state (PostgreSQL)
+postgresql:
+  enabled: true
+  image: postgres:16-alpine
+  auth:
+    username: mockora
+    # Required when existingSecret is empty: helm upgrade ... --set postgresql.auth.password=...
+    # Never commit real passwords into values files.
+    password: ""
+    database: mockora
+    # Prefer a Kubernetes Secret you create out-of-band:
+    # existingSecret: mockora-postgres-credentials
+    # existingSecretKeys:
+    #   user: POSTGRES_USER
+    #   password: POSTGRES_PASSWORD
+    #   database: POSTGRES_DB
+    #   url: DATABASE_URL
+    existingSecret: ""
+    existingSecretKeys:
+      user: POSTGRES_USER
+      password: POSTGRES_PASSWORD
+      database: POSTGRES_DB
+      url: DATABASE_URL
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Multi-pod cache sync (Redis pub/sub)
+redis:
+  enabled: true
+  image: redis:7-alpine
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "500m"
+      memory: 512Mi
+
+# External URLs (set when postgresql/redis.enabled=false)
+externalDatabaseUrl: ""
+externalRedisUrl: ""
+
+web:
+  enabled: true
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 3000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+api:
+  enabled: true
+  # Gateway /m/:envId + Redis runtime registry allow replicas > 1.
+  # Prefer clients hitting the gateway path rather than per-env host ports.
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 4000
+    # Published mock environment ports (Service + container) — still useful for direct access
+    mockPortStart: 4010
+    mockPortEnd: 4020
+    # gRPC sibling ports (default env.port + 1000). Keep span aligned with mockPort range.
+    grpcPortStart: 5010
+    grpcPortEnd: 5020
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    mountPath: /data
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  # Auth / SSO — prefer secrets; leave empty for open lab installs
+  auth:
+    required: false
+    # existingSecret keys: ADMIN_API_KEY, SESSION_SECRET, OIDC_CLIENT_SECRET
+    existingSecret: ""
+    adminApiKey: ""
+    sessionSecret: ""
+    oidc:
+      enabled: false
+      issuer: ""
+      clientId: ""
+      clientSecret: ""
+      redirectUri: ""
+      webOrigin: ""
+      defaultRole: editor
+  env: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  # Studio UI host
+  hosts:
+    - host: mockora.local
+      paths:
+        - path: /
+          pathType: Prefix
+          service: web
+  tls: []
+  # Optional separate ingress for API if you want /api exposed directly
+  api:
+    enabled: false
+    hosts:
+      - host: mockora-api.local
+        paths:
+          - path: /
+            pathType: Prefix
+
+# If you need external access to mock environment ports, enable this LoadBalancer
+# (or change api.service.type). Ports mockPortStart..mockPortEnd are included.
+mockLoadBalancer:
+  enabled: false
+  annotations: {}
+  # leave empty for cloud LB hostname; set for MetalLB etc.
+  loadBalancerIP: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}

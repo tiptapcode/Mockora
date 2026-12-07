@@ -1,0 +1,37 @@
+{
+  "name": "@mockora/web",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "lint": "next lint",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --tsconfig tsconfig.test.json --test src/components/TrafficPanel.test.tsx src/components/ScenarioStatePanel.test.tsx src/components/EnvSidebar.test.tsx src/components/ApiTokensPanel.test.tsx src/lib/studio-path.test.ts src/lib/studio-selection.test.ts src/lib/theme-tokens.test.ts src/lib/invite-token.test.ts src/components/ShareDialog.test.tsx src/components/SettingsView.test.tsx src/components/ContextMenu.test.tsx src/lib/curl.test.ts src/lib/compare.test.ts src/lib/api.test.ts src/lib/folder-order.test.ts src/lib/settings-patch.test.ts src/lib/body-format.test.ts src/components/ResponseBodyEditor.test.tsx src/components/InfoTip.test.tsx src/lib/openapi-import.test.ts src/components/HeadersTable.test.tsx src/components/TryItDraft.test.tsx src/components/TryItPathParams.test.tsx src/lib/env-access.test.ts src/components/PromptDialog.test.tsx src/components/RateLimitNotice.test.tsx src/components/ui/menu-position.test.ts src/components/SidebarResizer.test.tsx src/components/Splitter.test.tsx src/lib/panel-layout.test.ts src/components/OrgSwitcher.test.tsx src/components/WorkspacesBrowser.test.tsx"
+  },
+  "dependencies": {
+    "@mockora/shared": "0.1.0",
+    "@monaco-editor/react": "^4.7.0",
+    "@tanstack/react-virtual": "^3.14.32",
+    "monaco-editor": "^0.57.0",
+    "next": "^15.5.6",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.29",
+    "jsdom": "^28.1.0",
+    "typescript": "^5.9.3"
+  }
+}

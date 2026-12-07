@@ -1,0 +1,64 @@
+name: Release MCP server (@mockora/mcp)
+
+# MCP spec §10: publish @mockora/mcp with npm provenance when release.sh
+# --with-mcp pushes an mcp-v<version> tag.
+# QA L1:
+# - actions pinned to commit SHAs
+# - id-token: write only on the publish job, which runs in the protected
+#   `npm-release` environment (required reviewers live there)
+# - the tag must point at a commit on main
+# - npm trusted publishing (OIDC) first; NPM_TOKEN is only a fallback for
+#   before the package's trusted publisher is configured on npmjs.com
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - mcp-v*
+
+jobs:
+  publish:
+    name: Build, check and publish @mockora/mcp
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main"; exit 1; }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: npm with trusted publishing (>= 11.5.1)
+        run: npm install -g npm@11.21.3
+      - run: npm ci
+      - run: npm run build:packages
+      - name: Tag matches the package version
+        run: |
+          PKG="$(node -p "require('./packages/mcp/package.json').version")"
+          [[ "mcp-v$PKG" == "$GITHUB_REF_NAME" ]] || { echo "tag $GITHUB_REF_NAME != mcp-v$PKG"; exit 1; }
+      - name: Bundle has no @mockora/* runtime imports (M-T22)
+        run: node scripts/check-mcp-bundle.mjs packages/mcp
+      - name: Tests (incl. live smoke against the built API)
+        run: npm run build -w @mockora/api && npm run test -w @mockora/mcp
+        env:
+          MOCKORA_REQUIRE_LIVE: "1"
+      - name: Publish with provenance (trusted publishing; NPM_TOKEN fallback)
+        # npm uses the OIDC trusted publisher when one is configured and only
+        # falls back to NODE_AUTH_TOKEN otherwise
+        run: npm publish -w @mockora/mcp --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

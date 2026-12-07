@@ -1,0 +1,44 @@
+{
+  "name": "mockora",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Mockora — modern mock API studio with lambda scripts and forward-mutate",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:file": "node scripts/dev.mjs --file",
+    "dev:infra": "node scripts/dev-infra.mjs up",
+    "dev:infra:down": "node scripts/dev-infra.mjs down",
+    "dev:api": "npm run build:packages && npm run dev -w @mockora/api",
+    "dev:web": "npm run dev -w @mockora/web",
+    "dev:desktop": "node scripts/dev.mjs --desktop",
+    "build": "npm run build -w @mockora/shared && npm run build -w @mockora/runtime && npm run build -w @mockora/cli && npm run build -w @mockora/api && npm run build -w @mockora/web && npm run build -w @mockora/desktop",
+    "build:packages": "npm run build -w @mockora/shared && npm run build -w @mockora/runtime && npm run build -w @mockora/cli && npm run build -w @mockora/mcp",
+    "package:desktop:linux": "npm run build && npm run package:linux -w @mockora/desktop",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test:unit && npm run test:api && npm run test:cli && npm run test:scripts && npm run test:mcp",
+    "test:mcp": "npm run test -w @mockora/mcp",
+    "test:unit": "npm run test -w @mockora/shared && npm run test -w @mockora/runtime && npm run test -w @mockora/web",
+    "test:api": "npm run test -w @mockora/api",
+    "test:cli": "npm run test -w @mockora/cli",
+    "smoke:api": "npm run build -w @mockora/api && node apps/api/scripts/smoke.mjs",
+    "test:integration": "node scripts/test-integration.mjs",
+    "test:infra:up": "node scripts/test-integration.mjs --infra-up",
+    "test:infra:down": "node scripts/test-integration.mjs --infra-down",
+    "test:scripts": "node --test scripts/dev-env.test.mjs scripts/release.test.mjs scripts/release-workflow.test.mjs scripts/release-tools.test.mjs scripts/check-mcp-bundle.test.mjs",
+    "test:dv1": "MOCKORA_TEST_DOCKER=1 node --test scripts/dev-infra.live.test.mjs",
+    "release": "bash scripts/release.sh"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=20 <24"
+  }
+}

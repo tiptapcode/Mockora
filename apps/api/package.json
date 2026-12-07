@@ -1,0 +1,38 @@
+{
+  "name": "@mockora/api",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/db/migrations && cp -R src/db/migrations/. dist/db/migrations/",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run test:unit && npm run test:http",
+    "test:unit": "tsx --test src/config.test.ts src/email/mailer.test.ts src/email/templates.test.ts src/sharing/store.test.ts src/auth/api-keys.test.ts src/store.file.test.ts src/cassette-store.test.ts src/cassette-hash-key.test.ts src/gateway/env-lease.test.ts src/db/fencing.test.ts src/journal-limits.test.ts src/auth/token-guard.test.ts src/auth/route-policy.test.ts src/auth/audit.test.ts src/middleware.test.ts src/rate-limits.test.ts src/list-page.test.ts",
+    "test:http": "npm run build && node --test test/http-suite.test.mjs test/http-server-mode.test.mjs test/http-cassette.test.mjs test/http-versioning.test.mjs test/http-desktop.test.mjs test/http-postgres.test.mjs test/http-multi-instance.test.mjs test/http-h7.test.mjs test/http-journal.test.mjs test/http-tokens.test.mjs test/http-route-fuzz.test.mjs test/http-auth-round3.test.mjs test/http-body-format.test.mjs test/http-sharing.test.mjs test/http-sharing-hardening.test.mjs test/http-import-budget.test.mjs test/http-headers.test.mjs test/http-route-paths.test.mjs test/http-data-entry.test.mjs test/http-retest-fixes.test.mjs test/http-rate-limits.test.mjs test/http-list-paging.test.mjs test/http-visibility.test.mjs test/http-capture-redaction.test.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.1179.0",
+    "@mockora/runtime": "0.1.0",
+    "@mockora/shared": "0.1.0",
+    "compression": "^1.8.2",
+    "cors": "^2.8.5",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.4",
+    "helmet": "^8.3.0",
+    "ioredis": "^6.0.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.20.6"
+  }
+}

@@ -1,0 +1,17 @@
+**/node_modules
+**/.next
+**/dist
+**/.git
+**/.data
+**/data
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!.env.example
+**/coverage
+**/tmp
+**/.turbo
+docker-compose*.yml
+deploy
+README.md
+.git

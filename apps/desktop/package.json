@@ -1,0 +1,33 @@
+{
+  "name": "@mockora/desktop",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "private": true,
+  "description": "Mockora desktop (Electron) — local file-mode studio, no Postgres/Redis",
+  "author": "tiptapcode",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "stage": "node ./scripts/stage-resources.mjs",
+    "dev": "npm run build && electron .",
+    "package:linux": "npm run stage && electron-builder --config electron-builder.yml --linux AppImage deb rpm --publish never",
+    "package:snap": "npm run stage && electron-builder --config electron-builder.yml --linux snap --publish never",
+    "package:mac": "npm run stage && electron-builder --config electron-builder.yml --mac dmg --arm64 --x64 --publish never",
+    "package:win": "npm run stage && electron-builder --config electron-builder.yml --win nsis portable --publish never",
+    "package:dir": "npm run stage && electron-builder --config electron-builder.yml --dir --publish never",
+    "e2e:layout": "node ./e2e/smoke-layout.mjs",
+    "package:appx": "npm run stage && electron-builder --config electron-builder.yml --win appx --publish never"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "37.10.3",
+    "electron-builder": "26.18.0",
+    "typescript": "5.9.3"
+  },
+  "optionalDependencies": {
+    "dmg-license": "1.0.11"
+  }
+}

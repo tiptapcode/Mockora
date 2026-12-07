@@ -1,0 +1,41 @@
+# Local development Postgres + Redis for `npm run dev` (§9, DV-1..DV-5).
+#   npm run dev:infra        # up -d --wait (fails fast if Docker or the ports aren't available)
+#   npm run dev:infra:down   # stop (data volumes are kept; add -v by hand to wipe them)
+# Ports bind 127.0.0.1 only. There is no default password (DV-4): npm run dev /
+# dev:infra generate MOCKORA_DEV_PG_PASSWORD into your untracked .env on first run.
+# docker-compose.yml (the deployable stack) still requires a real POSTGRES_PASSWORD in .env.
+name: mockora-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mockora}
+      # Missing? Run npm run dev:infra once; it generates MOCKORA_DEV_PG_PASSWORD into .env.
+      POSTGRES_PASSWORD: ${MOCKORA_DEV_PG_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-mockora}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - mockora-dev-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mockora} -d ${POSTGRES_DB:-mockora}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - mockora-dev-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mockora-dev-postgres:
+  mockora-dev-redis:

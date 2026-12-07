@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mockora.fullname" . }}-config
+  labels:
+    {{- include "mockora.labels" . | nindent 4 }}
+data:
+  MOCKORA_PUBLIC_HOST: {{ .Values.publicHost | quote }}
+  MOCKORA_API_URL: {{ printf "http://%s-api:%v" (include "mockora.fullname" .) .Values.api.service.port | quote }}
+  MOCKORA_REDIS_CHANNEL: mockora:cache

@@ -1,0 +1,13 @@
+apiVersion: v2
+name: mockora
+description: Mockora mock API studio — control plane (Postgres) + data plane (memory cache / Redis)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mock
+  - api
+  - mockora
+maintainers:
+  - name: Mockora
+home: https://github.com/tiptapcode/Mockora

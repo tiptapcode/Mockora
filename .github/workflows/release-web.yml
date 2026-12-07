@@ -1,0 +1,46 @@
+name: Release web (server)
+
+# Container images only. CI-6: the web/server dist zip is built by
+# release-desktop.yml under the v* tag so it is listed in SHA256SUMS.
+
+permissions:
+  contents: write
+  packages: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - web-v*
+
+jobs:
+  build-images:
+    name: Build API + Web images
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/web-v* ]]; then
+            echo "VERSION=${GITHUB_REF#refs/tags/web-v}" >> $GITHUB_OUTPUT
+          else
+            echo "VERSION=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
+          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build API image
+        run: docker build -f Dockerfile.api -t mockora-api:${{ steps.ver.outputs.VERSION }} .
+      - name: Build Web image
+        run: docker build -f Dockerfile.web -t mockora-web:${{ steps.ver.outputs.VERSION }} .
+      - name: Save images
+        run: |
+          docker save mockora-api:${{ steps.ver.outputs.VERSION }} | gzip > mockora-api-${{ steps.ver.outputs.VERSION }}.tar.gz
+          docker save mockora-web:${{ steps.ver.outputs.VERSION }} | gzip > mockora-web-${{ steps.ver.outputs.VERSION }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-server-images-v${{ steps.ver.outputs.VERSION }}
+          path: |
+            mockora-api-*.tar.gz
+            mockora-web-*.tar.gz

@@ -1,0 +1,55 @@
+appId: com.tiptapcode.mockora
+productName: Mockora
+copyright: Copyright © tiptapcode
+# Pin must match apps/desktop/package.json — electron-builder rejects version ranges
+electronVersion: 37.10.3
+directories:
+  output: release
+  buildResources: build
+icon: build/icon.png
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: resources
+    to: .
+    filter:
+      - "**/*"
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+
+linux:
+  target:
+    - AppImage
+    - deb
+    - rpm
+  category: Development
+  # Match Mockoon-style naming: mockora-<ver>.<arch>.<ext>
+  artifactName: mockora-${version}.${arch}.${ext}
+  synopsis: Local API mocking studio
+  description: Mockora desktop — design and run HTTP mocks locally without Postgres/Redis.
+
+snap:
+  confinement: classic
+  grade: stable
+  summary: Mockora local API mocking studio
+  description: Design and run HTTP mocks locally. Desktop mode uses file storage only.
+mac:
+  target:
+    - dmg
+  category: public.app-category.developer-tools
+  artifactName: mockora.setup.${version}.${arch}.${ext}
+  hardenedRuntime: true
+  gatekeeperAssess: false
+win:
+  target:
+    - nsis
+    - portable
+  artifactName: mockora.setup.${version}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: mockora.setup.${version}.${ext}
+portable:
+  artifactName: mockora.portable.${version}.${ext}

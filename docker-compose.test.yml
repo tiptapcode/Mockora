@@ -1,0 +1,37 @@
+# Throwaway Postgres + Redis for the integration tests (profile "test").
+#   npm run test:integration       # up, run Postgres-mode + multi-instance tests, down -v
+#   npm run test:infra:up / :down  # manage it by hand
+# Data lives in tmpfs: nothing persists after `down`. Ports bind 127.0.0.1 only.
+# No password in the repo: scripts/test-integration.mjs generates
+# MOCKORA_TEST_PG_PASSWORD (crypto.randomBytes) for every run.
+name: mockora-test
+
+services:
+  postgres-test:
+    profiles: ["test"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mockora
+      POSTGRES_PASSWORD: ${MOCKORA_TEST_PG_PASSWORD:?}
+      POSTGRES_DB: mockora
+    ports:
+      - "127.0.0.1:${MOCKORA_TEST_PG_PORT:-54329}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mockora -d mockora"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis-test:
+    profiles: ["test"]
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${MOCKORA_TEST_REDIS_PORT:-63799}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

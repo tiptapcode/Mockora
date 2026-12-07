@@ -1,0 +1,22 @@
+{
+  "name": "@mockora/cli",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20 <24"
+  },
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mockora": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js",
+    "test": "npm run build && node --test test/cli.test.mjs test/verify.test.mjs"
+  },
+  "dependencies": {
+    "@mockora/runtime": "0.1.0",
+    "@mockora/shared": "0.1.0"
+  }
+}

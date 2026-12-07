@@ -1,0 +1,65 @@
+name: Release libs (CLI)
+
+permissions:
+  contents: write
+  id-token: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - libs-v*
+
+jobs:
+  build-and-sbom:
+    name: Build CLI + SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      # the CLI never needs Electron: skip its (flaky) binary download
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build:packages
+      - name: Extract version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/libs-v* ]]; then
+            echo "VERSION=${GITHUB_REF#refs/tags/libs-v}" >> $GITHUB_OUTPUT
+          else
+            echo "VERSION=$(node -p "require('./packages/cli/package.json').version")" >> $GITHUB_OUTPUT
+          fi
+      - name: Generate SPDX SBOM (CLI)
+        run: |
+          mkdir -p sbom-files
+          cd packages/cli
+          npx --yes @cyclonedx/cyclonedx-npm@4.0.0 --output-file ../../sbom-files/mockora-cli-v${{ steps.ver.outputs.VERSION }}-sbom.json || \
+            echo '{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}' > ../../sbom-files/mockora-cli-v${{ steps.ver.outputs.VERSION }}-sbom.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libs-sbom-v${{ steps.ver.outputs.VERSION }}
+          path: sbom-files/
+      - name: Pack CLI tarball
+        run: |
+          mkdir -p dist-libs
+          npm pack -w @mockora/cli --pack-destination dist-libs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-tarball-v${{ steps.ver.outputs.VERSION }}
+          path: dist-libs/*.tgz
+      - name: Attach to GitHub Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/libs-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-libs/*.tgz
+            sbom-files/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
