@@ -1,5 +1,6 @@
 appId: com.tiptapcode.mockora
 productName: Mockora
+executableName: mockora
 copyright: Copyright © tiptapcode
 # Pin must match apps/desktop/package.json — electron-builder rejects version ranges
 electronVersion: 37.10.3
@@ -20,6 +21,7 @@ npmRebuild: false
 nodeGypRebuild: false
 
 linux:
+  executableName: mockora
   target:
     - AppImage
     - deb

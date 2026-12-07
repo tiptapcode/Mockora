@@ -133,6 +133,9 @@ jobs:
         run: |
           if [ -z "${CSC_LINK:-}" ]; then
             export CSC_IDENTITY_AUTO_DISCOVERY=false
+            unset CSC_LINK CSC_KEY_PASSWORD
+            unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            unset APPLEID APPLEIDPASS TEAMID ASCPROVIDER
           fi
           npm run package:mac -w @mockora/desktop
         env:
@@ -176,8 +179,13 @@ jobs:
       - run: npm run build
       - run: npm run build -w @mockora/desktop
       - name: Package Windows
-        run: npm run package:win -w @mockora/desktop
-        shell: pwsh
+        shell: bash
+        run: |
+          if [ -z "${WIN_CSC_LINK:-}" ] && [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD CSC_LINK CSC_KEY_PASSWORD
+          fi
+          npm run package:win -w @mockora/desktop
       # CI-8: the Store package (appx) is optional. It is only built when a
       # signing certificate and the Store publisher identity are configured;
       # otherwise the release ships the setup and portable exe only.
