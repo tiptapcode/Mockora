@@ -1,13 +1,17 @@
 {
   "name": "@mockora/desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "engines": {
     "node": ">=20 <24"
   },
   "private": true,
   "description": "Mockora desktop (Electron) — local file-mode studio, no Postgres/Redis",
-  "author": "tiptapcode",
+  "author": {
+    "name": "Timothy Mugayi",
+    "email": "django.course@gmail.com"
+  },
+  "homepage": "https://github.com/tiptapcode/Mockora",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",

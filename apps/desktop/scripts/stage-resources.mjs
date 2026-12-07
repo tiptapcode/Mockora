@@ -74,13 +74,22 @@ writeFileSync(
   )
 );
 
+const isWin = process.platform === 'win32';
+const npmCmd = isWin ? 'npm.cmd' : 'npm';
 console.log('Installing production deps into resources…');
 const install = spawnSync(
-  'npm',
+  npmCmd,
   ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
-  { cwd: stage, stdio: 'inherit', env: process.env }
+  { cwd: stage, stdio: 'inherit', env: process.env, shell: isWin }
 );
 if (install.status !== 0) {
+  if (install.error) {
+    console.error(install.error);
+  }
+  console.error(`npm install exited with status ${install.status}`);
+  if (install.signal) {
+    console.error(`signal ${install.signal}`);
+  }
   throw new Error('Failed to install staged production dependencies');
 }
 
