@@ -22,6 +22,7 @@ nodeGypRebuild: false
 
 linux:
   executableName: mockora
+  maintainer: Timothy Mugayi <django.course@gmail.com>
   target:
     - AppImage
     - deb
