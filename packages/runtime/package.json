@@ -16,7 +16,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp src/script-worker.mjs dist/script-worker.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/copy-script-worker.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "test": "tsx --test src/rules.test.ts src/template.test.ts src/crud.test.ts src/openapi.test.ts src/mock-server.test.ts src/script-executor.test.ts src/graphql.test.ts src/soap.test.ts src/protocols.http.test.ts src/egress.test.ts src/server-mode.test.ts src/cassette.test.ts src/record-replay.test.ts src/hot-reload.test.ts src/bind.test.ts src/hardening.test.ts src/multi-address.test.ts src/fenced-stop.test.ts src/journal.test.ts src/sequences.test.ts src/sse.test.ts src/runtime-backup.test.ts src/record-replay-coverage.test.ts src/body-format.test.ts src/openapi-import.test.ts src/route-paths.test.ts src/capture-redaction.test.ts"
