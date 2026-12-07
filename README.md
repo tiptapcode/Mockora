@@ -240,3 +240,7 @@ helm upgrade --install mockora ./deploy/helm/mockora \
 ```
 
 Chart path: `deploy/helm/mockora` (values + `values-production.yaml`).
+
+## License
+
+[MIT](LICENSE)

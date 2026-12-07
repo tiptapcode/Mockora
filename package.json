@@ -2,6 +2,7 @@
   "name": "mockora",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Mockora — modern mock API studio with lambda scripts and forward-mutate",
   "workspaces": [
     "apps/*",
