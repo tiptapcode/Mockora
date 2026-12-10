@@ -44,11 +44,14 @@ npm run dev:desktop    # file storage + Electron window
 | http://127.0.0.1:4000 | Control API |
 | http://127.0.0.1:4010 | Demo mock (after you Start an environment) |
 
-## Cursor plugin & MCP
+## IDE plugins & MCP
 
-The [Mockora Cursor plugin](https://github.com/tiptapcode/Mockora-cursor-plugin) lets Cursor manage mocks, routes, logs and record/replay through Mockora's MCP server.
+Mockora plugins connect your IDE to the `@mockora/mcp` server so agents can manage mocks, routes, logs and record/replay:
 
-From a checkout, run `npm run build:packages` and point Cursor at `packages/mcp/dist/index.js`. Configuration, tools and scopes are in [`packages/mcp/README.md`](packages/mcp/README.md). `npm test` includes the MCP package tests.
+- [Cursor plugin](https://github.com/tiptapcode/Mockora-cursor-plugin) — install and setup in that repo
+- [Claude Code plugin](https://github.com/tiptapcode/Mockora-claude-plugin) — install and setup in that repo
+
+From a checkout, run `npm run build:packages` and point the MCP client at `packages/mcp/dist/index.js`. Configuration, tools and scopes are in [`packages/mcp/README.md`](packages/mcp/README.md). `npm test` includes the MCP package tests.
 
 ## Run options
 
@@ -87,7 +90,7 @@ Guides live under [`docs/`](docs/README.md). The ones most people start with:
 | [Testing](docs/TESTING.md) | `npm test` and the HTTP / CLI suites |
 | [Best practices](docs/best-practices.md) | Express + Next.js production checklist |
 | [Releases](docs/RELEASE.md) | Desktop, web and library release tags, signing, Snap |
-| [MCP server](packages/mcp/README.md) | MCP tools, scopes and Cursor setup |
+| [MCP server](packages/mcp/README.md) | MCP tools, scopes and IDE plugin setup |
 
 [All docs](docs/README.md) lists every guide.
 
@@ -142,7 +145,7 @@ sequenceDiagram
 - OpenAPI + environment JSON export
 - CLI: `mockora start env.json [--port 4010]`
 - Dockerfile for API/runtime
-- [Cursor plugin](https://github.com/tiptapcode/Mockora-cursor-plugin) and [MCP server](packages/mcp/README.md)
+- [Cursor plugin](https://github.com/tiptapcode/Mockora-cursor-plugin), [Claude Code plugin](https://github.com/tiptapcode/Mockora-claude-plugin), and [MCP server](packages/mcp/README.md)
 
 ## Auth, gateway, realtime
 
@@ -200,7 +203,7 @@ apps/desktop        Electron shell (local file mode)
 packages/shared     Types + templates
 packages/runtime    Express mock engine
 packages/cli        Headless runner
-packages/mcp        MCP server for Cursor and other agents
+packages/mcp        MCP server for Cursor, Claude Code and other agents
 ```
 
 ## CLI
