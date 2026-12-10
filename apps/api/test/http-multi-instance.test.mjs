@@ -258,9 +258,11 @@ gatedDescribe('A2 lease: owner, non-owner proxy, failover', skip, () => {
     // stop from the non-owner stops the owner and clears the desired state
     const stop = await json(`${b.base}/api/environments/${id}/stop`, { method: 'POST', headers: auth });
     assert.equal(stop.status, 200);
+    // Cassette exhaustion also returns 404 without Retry-After (occurrences_exhausted).
+    // Wait specifically for mock_not_found so a still-running mock can't win the race.
     const gone = await until(async () => {
       const r = await hit(a.base, id, token);
-      return r.status === 404 && !r.retryAfter ? r : null;
+      return r.status === 404 && !r.retryAfter && /mock_not_found/.test(String(r.body)) ? r : null;
     });
     assert.ok(gone, 'owner stopped');
     assert.match(gone.body, /mock_not_found/);
