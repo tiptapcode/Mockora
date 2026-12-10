@@ -390,7 +390,7 @@ describe('RECORD then REPLAY (RF-*, A3, A8, SEC-3)', () => {
         version: 1,
         interactions: appended.filter((i) => i.request.path.startsWith('/seq'))
       };
-      replayer.setCassette(multi);
+      await replayer.setCassette(multi);
       const h = { 'idempotency-key': 'k-1' };
       let r = await raw(replayPort, '/seq?n=1', { headers: h });
       assert.equal(r.status, 200);
@@ -412,7 +412,7 @@ describe('RECORD then REPLAY (RF-*, A3, A8, SEC-3)', () => {
         version: 1,
         interactions: appended.filter((i) => i.request.path === '/echo')
       };
-      replayer.setCassette(doc);
+      await replayer.setCassette(doc);
       const h = { 'idempotency-key': 'pay-1', 'content-type': 'application/x-www-form-urlencoded' };
       let r = await raw(replayPort, '/echo', { method: 'POST', headers: h, body: Buffer.from('a=%20x&b=2') });
       assert.equal(r.status, 200);
@@ -422,10 +422,10 @@ describe('RECORD then REPLAY (RF-*, A3, A8, SEC-3)', () => {
 
     it('X45: upload/clear reset the session (new epoch)', async () => {
       const before = (await raw(replayPort, '/x')).headers['x-mockora-session'];
-      replayer.clearCassette();
+      await replayer.clearCassette();
       const afterClear = (await raw(replayPort, '/x')).headers['x-mockora-session'];
       assert.notEqual(before, afterClear);
-      replayer.setCassette(createEmptyCassette());
+      await replayer.setCassette(createEmptyCassette());
       const afterUpload = (await raw(replayPort, '/x')).headers['x-mockora-session'];
       assert.notEqual(afterClear, afterUpload);
     });

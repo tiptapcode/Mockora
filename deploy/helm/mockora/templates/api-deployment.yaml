@@ -90,6 +90,11 @@ spec:
                 configMapKeyRef:
                   name: {{ include "mockora.fullname" . }}-config
                   key: MOCKORA_REDIS_CHANNEL
+            - name: MOCKORA_REDIS_AUTHORITY
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "mockora.fullname" . }}-config
+                  key: MOCKORA_REDIS_AUTHORITY
             - name: TRUST_PROXY
               value: "1"
             - name: POD_IP

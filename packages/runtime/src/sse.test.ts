@@ -147,7 +147,7 @@ describe('§14.3 SSE responses', () => {
     const events = ['a', 'b', 'c'].map((d) => ({ data: d }));
     await withServer(sseEnv(5635, { events }), async (s) => {
       const old = s.sessionEpoch;
-      s.resetCassetteSession(); // SS-2: new session epoch
+      await s.resetCassetteSession(); // SS-2: new session epoch
       const r = await readSse(5635, '/stream', { 'last-event-id': `${old}.1` });
       assert.equal(r.frames[0]!.event, 'mockora-reset');
       assert.equal(JSON.parse(r.frames[0]!.data).reason, 'epoch_changed');
@@ -195,7 +195,7 @@ describe('§14.3 SSE responses', () => {
       assert.deepEqual(resumed.frames.map((f) => f.data), ['c', 'd']);
       assert.equal(resumed.ended, 'clean');
       // E9 / SE-10: one journal entry per stream, closed with count and reason
-      const entries = s.listRequests().requests;
+      const entries = (await s.listRequests()).requests;
       assert.equal(entries.length, 2);
       assert.deepEqual(entries.map((e) => e.stream), [
         { open: false, events: 2, endReason: 'dropped' },
@@ -208,9 +208,9 @@ describe('§14.3 SSE responses', () => {
     await withServer(sseEnv(5639, { events: [{ data: 'late', delayMs: 300 }] }), async (s) => {
       const reading = readSse(5639, '/stream');
       await new Promise((r) => setTimeout(r, 100));
-      assert.deepEqual(s.listRequests().requests[0]!.stream, { open: true, events: 0 });
+      assert.deepEqual((await s.listRequests()).requests[0]!.stream, { open: true, events: 0 });
       await reading;
-      assert.deepEqual(s.listRequests().requests[0]!.stream, { open: false, events: 1, endReason: 'completed' });
+      assert.deepEqual((await s.listRequests()).requests[0]!.stream, { open: false, events: 1, endReason: 'completed' });
     });
   });
 
@@ -231,7 +231,7 @@ describe('§14.3 SSE responses', () => {
           assert.deepEqual(r.frames.map((f) => f.data), ['x']);
           assert.ok(r.frames.length === 1);
         }
-        const reasons = s.listRequests().requests.filter((x) => x.stream).map((x) => x.stream!.endReason);
+        const reasons = (await s.listRequests()).requests.filter((x) => x.stream).map((x) => x.stream!.endReason);
         assert.deepEqual(reasons, ['max_duration', 'max_duration']);
       },
       { sseLimits: { maxConcurrentStreams: 2, maxStreamMs: 400 } }
@@ -245,7 +245,7 @@ describe('§14.3 SSE responses', () => {
       async (s) => {
         const r = await readSse(5641, '/stream');
         assert.equal(r.frames.length, 3);
-        assert.equal(s.listRequests().requests[0]!.stream!.endReason, 'max_events');
+        assert.equal((await s.listRequests()).requests[0]!.stream!.endReason, 'max_events');
       },
       { sseLimits: { maxEventsPerStream: 3 } }
     );
@@ -287,7 +287,7 @@ describe('§14.3 SSE responses', () => {
         const r = await readSse(5644, '/stream');
         assert.deepEqual(r.frames.map((f) => f.data), ['first']);
         assert.ok(Date.now() - t < 2000);
-        assert.equal(s.listRequests().requests[0]!.stream!.endReason, 'script_timeout');
+        assert.equal((await s.listRequests()).requests[0]!.stream!.endReason, 'script_timeout');
       },
       { sseLimits: { scriptIdleMs: 300 } }
     );
@@ -310,12 +310,12 @@ describe('§14.3 SSE responses', () => {
         sock.pause();
         const deadline = Date.now() + 8000;
         while (Date.now() < deadline) {
-          const st = s.listRequests().requests[0]?.stream;
+          const st = (await s.listRequests()).requests[0]?.stream;
           if (st && !st.open) break;
           await new Promise((r) => setTimeout(r, 50));
         }
         sock.destroy();
-        assert.equal(s.listRequests().requests[0]!.stream!.endReason, 'backpressure');
+        assert.equal((await s.listRequests()).requests[0]!.stream!.endReason, 'backpressure');
         assert.ok(warnings.some((w) => w === 'sse_backpressure'));
       },
       { onWarning: (code) => warnings.push(code) }

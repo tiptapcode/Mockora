@@ -40,7 +40,8 @@ export {
   redactResponseHeaders,
   type FailedCheck,
   type MatchResult,
-  type RedactionConfig
+  type RedactionConfig,
+  type ReplayRequest
 } from './cassette.js';
 export {
   executeHandler,
@@ -82,9 +83,50 @@ export {
   RequestJournal,
   VERIFY_LIMITS,
   VerifyInputError,
-  verifyJournal
+  verifyJournal,
+  type JournalCapture,
+  type JournalRedaction,
+  type JournalVerifyView
 } from './journal.js';
-export { RouteStateStore, type RoutePick } from './route-state.js';
+export {
+  MemorySharedJournal,
+  entryBytes,
+  type JournalPageFilter,
+  type SharedJournal
+} from './shared-journal.js';
+export {
+  MemorySharedBucketStore,
+  MemorySharedSseGate,
+  type SharedBucketStore,
+  type SharedSseGate
+} from './shared-buckets.js';
+export {
+  applyCrud,
+  handleCrud,
+  parseBucket,
+  type BucketStore,
+  type CrudRequest,
+  type CrudResult
+} from './crud.js';
+export {
+  RouteStateStore,
+  nextRandom,
+  planPick,
+  resolveSequenceIndex,
+  seedOf,
+  type PickPlan,
+  type RoutePick
+} from './route-state.js';
+export {
+  AuthorityEpochMismatchError,
+  AuthorityUnavailableError,
+  MemoryRuntimeStateAuthority,
+  type AuthorityMetrics,
+  type ReplayConsumeInput,
+  type ReplayConsumeResult,
+  type RuntimeStateAuthority,
+  type ScenarioView
+} from './state-authority.js';
 export {
   dedupeEntries,
   FileRuntimeBackend,

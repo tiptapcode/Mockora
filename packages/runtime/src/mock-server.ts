@@ -60,18 +60,29 @@ const IMPLIED_CONTENT_TYPE: Partial<Record<BodyFormat, string>> = {
   javascript: 'text/javascript'
 };
 import {
-  applyReplayMatch,
   captureRequestHeaders,
   CassetteSession,
   decodeBody,
   encodeBody,
   getIdempotencyKey,
   hashBody,
-  matchInteraction,
   redactResponseHeaders,
   type RedactionConfig
 } from './cassette.js';
-import { handleCrud, parseBucket, type BucketStore } from './crud.js';
+import {
+  AuthorityEpochMismatchError,
+  AuthorityUnavailableError,
+  MemoryRuntimeStateAuthority,
+  type RuntimeStateAuthority
+} from './state-authority.js';
+import { MemorySharedJournal, type SharedJournal } from './shared-journal.js';
+import {
+  MemorySharedBucketStore,
+  MemorySharedSseGate,
+  type SharedBucketStore,
+  type SharedSseGate
+} from './shared-buckets.js';
+import { parseBucket } from './crud.js';
 import {
   EgressDeniedError,
   OPEN_EGRESS,
@@ -187,6 +198,26 @@ export type MockServerOptions = {
   runtimeBackend?: RuntimeBackend;
   /** RB-3 flush interval (default 2 s). */
   backupIntervalMs?: number;
+  /**
+   * Shared sequence / scenario / cassette authority. Defaults to in-memory
+   * (desktop / single-pod). Server multi-pod passes a Redis-backed authority.
+   */
+  stateAuthority?: RuntimeStateAuthority;
+  /**
+   * Shared request journal for multipod verify/list. Defaults to in-memory.
+   * When Redis-backed, append awaits Redis before the response end flushes.
+   */
+  sharedJournal?: SharedJournal;
+  /**
+   * Shared CRUD buckets for multipod. Defaults to in-memory.
+   * When Redis-backed, mutations are visible on every pod.
+   */
+  sharedBucketStore?: SharedBucketStore;
+  /**
+   * Shared SSE concurrent-stream gate. Defaults to in-memory.
+   * When Redis-backed, the env-wide stream cap is cluster-global.
+   */
+  sharedSseGate?: SharedSseGate;
 };
 
 /** CV-9: per-request journal context, filled in by whoever answers. */
@@ -479,7 +510,9 @@ export class MockServer {
   private inflight = new Set<ExpressResponse>();
   private fencing = false;
   private listeners = new Set<LogListener>();
-  private buckets: BucketStore = new Map();
+  private sharedBuckets: SharedBucketStore;
+  private bucketMirror: Record<string, unknown> = {};
+  private sharedSseGate: SharedSseGate;
   private grpc: GrpcServerHandle | null = null;
   private cassette: CassetteDocument;
   private cassetteSession = new CassetteSession();
@@ -495,8 +528,12 @@ export class MockServer {
   private cassetteGate: Promise<void> | null = null;
   /** CV-1 / CV-8: request journal for this owner epoch. */
   private journal: RequestJournal;
+  /** Process-local or Redis-backed journal (verify/list/append). */
+  private sharedJournal: SharedJournal;
   /** SQ-4..SQ-7: scenario and sequence state for this owner epoch. */
   private routeState = new RouteStateStore();
+  /** Process-local or Redis-backed authority for stateful transitions. */
+  private stateAuthority: RuntimeStateAuthority;
   private backup: RuntimeBackupFlusher | null = null;
   /** SE-7: open SSE streams. */
   private streams = new Set<SseStream>();
@@ -512,6 +549,12 @@ export class MockServer {
       cassetteTargetBaseUrl: environment.cassetteTargetBaseUrl ?? ''
     };
     this.options = options;
+    this.stateAuthority =
+      options.stateAuthority ??
+      new MemoryRuntimeStateAuthority({
+        routeState: this.routeState,
+        session: this.cassetteSession
+      });
     this.journal = new RequestJournal({
       limits: options.journalLimits,
       // Q7: redacted header values keep an HMAC under the per-org H-7 key
@@ -521,6 +564,13 @@ export class MockServer {
         queryParams: options.redaction?.queryParams
       }
     });
+    this.sharedJournal =
+      options.sharedJournal ??
+      new MemorySharedJournal({
+        journal: this.journal
+      });
+    this.sharedBuckets = options.sharedBucketStore ?? new MemorySharedBucketStore();
+    this.sharedSseGate = options.sharedSseGate ?? new MemorySharedSseGate();
     this.sseLimits = { ...DEFAULT_SSE_LIMITS, ...(options.sseLimits ?? {}) };
     this.cassette = createEmptyCassette();
     this.loadCassette(options.cassette ?? createEmptyCassette());
@@ -546,9 +596,18 @@ export class MockServer {
     this.app.use(rawBodyMiddleware());
     this.app.use((_req, res, next) => {
       // A2 / SQ-7: the session epoch (replay state, scenarios, sequences and
-      // SSE resume ids all reset when it changes)
-      res.setHeader('X-Mockora-Session', this.cassetteSession.epoch);
-      next();
+      // SSE resume ids all reset when it changes). Refresh from Redis when
+      // available so peer-pod resets show up; fall back to the mirror on error.
+      void this.stateAuthority
+        .cassetteEpoch()
+        .then((epoch) => {
+          res.setHeader('X-Mockora-Session', epoch);
+          next();
+        })
+        .catch(() => {
+          res.setHeader('X-Mockora-Session', this.stateAuthority.cassetteSession().epoch);
+          next();
+        });
     });
     const corsMiddleware = cors({
       exposedHeaders: ['X-Mockora-Session', 'X-Mockora-Cassette', 'X-Idempotent-Replay', 'X-Mockora-Sequence']
@@ -558,7 +617,7 @@ export class MockServer {
       if (this.environment.cors) corsMiddleware(req, res, next);
       else next();
     });
-    this.seedBuckets();
+    void this.seedBuckets(false);
     this.router = this.buildRouter();
     // Each request runs on the table that was current when it arrived
     this.app.use((req, res, next) => this.router(req, res, next));
@@ -601,13 +660,13 @@ export class MockServer {
     const nextMode = next.trafficMode ?? 'mock';
     const dataChanged = JSON.stringify(prev.data) !== JSON.stringify(next.data);
     this.environment = next;
-    if (dataChanged) this.seedBuckets();
+    if (dataChanged) await this.seedBuckets(true);
     this.router = this.buildRouter();
     let sessionReset = false;
     if (prevMode !== nextMode) {
       // A5: nothing recorded may be lost when switching away from RECORD
       if (prevMode === 'record') await this.flushCassette();
-      this.resetSession();
+      await this.resetSession();
       sessionReset = true;
     }
     return { restartRequired: false, sessionReset };
@@ -628,12 +687,12 @@ export class MockServer {
   }
 
   get sessionEpoch() {
-    return this.cassetteSession.epoch;
+    return this.stateAuthority.cassetteSession().epoch;
   }
 
   /** MCP get_cassette_summary: replay session state and used occurrences (no bodies). */
   cassetteSessionView() {
-    const s = this.cassetteSession;
+    const s = this.stateAuthority.cassetteSession();
     return {
       epoch: s.epoch,
       state: s.currentState,
@@ -672,32 +731,31 @@ export class MockServer {
       await this.flushCassette();
       await persist();
       this.loadCassette(doc);
-      this.resetSession();
+      await this.resetSession();
       this.cassetteGeneration += 1;
     } finally {
       this.cassetteGate = null;
       release();
     }
-    return this.cassetteSession.epoch;
+    return this.stateAuthority.cassetteSession().epoch;
   }
 
   /** Upload/import (already persisted by the caller). SS-2: resets the session. */
-  setCassette(doc: CassetteDocument) {
+  async setCassette(doc: CassetteDocument) {
     this.cassetteGeneration += 1;
     this.loadCassette(doc);
-    this.resetSession();
-    return this.cassetteSession.epoch;
+    await this.resetSession();
+    return this.stateAuthority.cassetteSession().epoch;
   }
 
   /** Clear (already persisted by the caller). SS-2: resets the session. */
-  clearCassette() {
+  async clearCassette() {
     return this.setCassette(createEmptyCassette());
   }
 
   /** SS-2: INITIAL state, used occurrences and idempotency cache cleared; new epoch. */
-  resetCassetteSession() {
-    this.resetSession();
-    return this.cassetteSession.epoch;
+  async resetCassetteSession() {
+    return this.resetSession();
   }
 
   /**
@@ -705,21 +763,20 @@ export class MockServer {
    * scenario states and sequence counters reset together. The journal does
    * not (CV-11); it is tagged with the owner epoch.
    */
-  private resetSession() {
-    this.cassetteSession.reset();
-    this.routeState.reset();
+  private async resetSession() {
+    return this.stateAuthority.resetSession();
   }
 
   // ---- §14: journal, verify, scenarios, backup ----
 
   /** CV-8: the owner epoch the journal is tagged with. */
   get journalEpoch() {
-    return this.journal.epoch;
+    return this.sharedJournal.epoch;
   }
 
   /**
    * CV-1 / CV-8: hook the response so its journal entry is appended
-   * synchronously before the first byte of the end is written.
+   * before the response end flushes (awaited for Redis-backed journals).
    */
   private attachJournal(req: Request, res: ExpressResponse) {
     const ctx: JournalCtx = { matchedBy: 'miss', idempotentReplay: false, done: false };
@@ -728,7 +785,11 @@ export class MockServer {
     (res as unknown as { end: (...args: unknown[]) => ExpressResponse }).end = (...args: unknown[]) => {
       if (!ctx.done && !ctx.entry && !this.fencing) {
         ctx.done = true;
-        this.journalAppend(req, ctx, res.statusCode);
+        if (this.sharedJournal.kind === 'redis') {
+          void this.journalAppendAsync(req, ctx, res.statusCode).finally(() => end(...args));
+          return res;
+        }
+        ctx.entry = this.journalAppendSync(req, ctx, res.statusCode);
       }
       return end(...args);
     };
@@ -736,13 +797,18 @@ export class MockServer {
     res.once('close', () => {
       if (!ctx.done && !ctx.entry && !this.fencing) {
         ctx.done = true;
-        this.journalAppend(req, ctx, res.headersSent ? res.statusCode : 0);
+        void this.journalAppendAsync(req, ctx, res.headersSent ? res.statusCode : 0);
       }
     });
   }
 
-  private journalAppend(req: Request, ctx: JournalCtx, status: number, stream?: JournalEntry['stream']) {
-    const capture: JournalCapture = {
+  private captureOf(
+    req: Request,
+    ctx: JournalCtx,
+    status: number,
+    stream?: JournalEntry['stream']
+  ): JournalCapture {
+    return {
       method: req.method,
       originalUrl: req.originalUrl,
       headers: req.headers,
@@ -753,8 +819,29 @@ export class MockServer {
       status,
       stream
     };
+  }
+
+  private journalAppendSync(req: Request, ctx: JournalCtx, status: number, stream?: JournalEntry['stream']) {
     try {
-      return this.journal.append(capture);
+      // Memory path stays synchronous for existing tests / desktop.
+      const mem = this.sharedJournal.asMemoryJournal?.() ?? this.journal;
+      return mem.append(this.captureOf(req, ctx, status, stream));
+    } catch (err) {
+      this.options.onWarning?.('journal_append_failed', (err as Error).message);
+      return undefined;
+    }
+  }
+
+  private async journalAppendAsync(
+    req: Request,
+    ctx: JournalCtx,
+    status: number,
+    stream?: JournalEntry['stream']
+  ) {
+    try {
+      const entry = await this.sharedJournal.append(this.captureOf(req, ctx, status, stream));
+      ctx.entry = entry;
+      return entry;
     } catch (err) {
       this.options.onWarning?.('journal_append_failed', (err as Error).message);
       return undefined;
@@ -762,23 +849,28 @@ export class MockServer {
   }
 
   /** CV-2 / RB-7. Throws VerifyInputError (400) or JournalEpochChangedError (409). */
-  verify(request: VerifyRequest): VerifyResult {
-    const r = this.journal.verify(request);
-    return {
-      ...r,
-      matches: r.matches.map(publicEntry),
-      nearMisses: r.nearMisses.map((n) => ({ ...n, entry: publicEntry(n.entry) }))
-    };
+  async verify(request: VerifyRequest): Promise<VerifyResult> {
+    try {
+      const r = await this.sharedJournal.verify(request);
+      return {
+        ...r,
+        matches: r.matches.map(publicEntry),
+        nearMisses: r.nearMisses.map((n) => ({ ...n, entry: publicEntry(n.entry) }))
+      };
+    } catch (err) {
+      if (err instanceof AuthorityUnavailableError) throw err;
+      throw err;
+    }
   }
 
   /** CV-3 / RB-8. */
-  listRequests(filter: { unmatched?: boolean; matchedBy?: JournalMatchedBy; limit?: number; beforeSeq?: number } = {}) {
-    const { entries, more } = this.journal.page(filter);
+  async listRequests(filter: { unmatched?: boolean; matchedBy?: JournalMatchedBy; limit?: number; beforeSeq?: number } = {}) {
+    const { entries, more } = await this.sharedJournal.page(filter);
     return {
-      epoch: this.journal.epoch,
-      epochStartedAt: new Date(this.journal.epochStartedAt).toISOString(),
-      total: this.journal.size,
-      bytes: this.journal.byteSize,
+      epoch: this.sharedJournal.epoch,
+      epochStartedAt: new Date(this.sharedJournal.epochStartedAt).toISOString(),
+      total: this.sharedJournal.size,
+      bytes: this.sharedJournal.byteSize,
       requests: entries.map(publicEntry),
       /** D7: older matching entries remain (page with beforeSeq = requests[0].seq). */
       more
@@ -787,22 +879,22 @@ export class MockServer {
 
   /** CV-4 / CV-11 / RB-9: journal only; scenarios are untouched. */
   async resetJournal() {
-    this.journal.reset();
-    if (this.backup) await this.backup.clearJournal();
-    if (this.options.runtimeBackend) {
+    const { epoch } = await this.sharedJournal.reset();
+    if (this.backup && this.sharedJournal.kind === 'memory') await this.backup.clearJournal();
+    if (this.options.runtimeBackend && this.sharedJournal.kind === 'memory') {
       await this.options.runtimeBackend
-        .writeMeta(this.environment.id, { epoch: this.journal.epoch, startedAt: this.journal.epochStartedAt })
+        .writeMeta(this.environment.id, { epoch, startedAt: this.sharedJournal.epochStartedAt })
         .catch(() => undefined);
     }
-    return { epoch: this.journal.epoch };
+    return { epoch };
   }
 
   /** SQ-5 / CV-11 / RB-9: scenarios (all or one) and sequences; journal untouched. */
   async resetScenarios(name?: string) {
-    this.routeState.reset(name);
-    if (this.backup) {
+    await this.stateAuthority.resetRouteState(name);
+    if (this.backup && this.stateAuthority.kind === 'memory') {
       if (name) {
-        const text = this.routeState.serialize();
+        const text = await this.stateAuthority.serialize();
         if (text !== null) await this.options.runtimeBackend!.writeState(this.environment.id, text);
       } else {
         await this.backup.clearState();
@@ -812,8 +904,8 @@ export class MockServer {
   }
 
   /** SQ-6: positions and states for Studio. */
-  scenarioView() {
-    return { sessionEpoch: this.cassetteSession.epoch, ...this.routeState.view(this.environment.routes) };
+  async scenarioView() {
+    return this.stateAuthority.scenarioView(this.environment.routes);
   }
 
   /** RB-3: flush the backup now (tests, shutdown). */
@@ -830,23 +922,33 @@ export class MockServer {
   private async restoreRuntime() {
     const backend = this.options.runtimeBackend;
     if (!backend) return;
+    // Redis journal + authority are the live store; skip the 2s backup path.
+    if (this.sharedJournal.kind === 'redis' && this.stateAuthority.kind === 'redis') return;
     const envId = this.environment.id;
     const warn = (code: string, message: string) => this.options.onWarning?.(code, message);
     try {
       const snap = await backend.load(envId);
       for (const w of snap.warnings) warn('backup_corrupt', w);
-      if (snap.meta) this.journal.markPriorEpoch();
-      if (snap.entries.length) this.journal.restore(snap.entries);
-      if (this.environment.restoreRuntimeState && snap.state) this.routeState.restore(snap.state);
+      if (this.sharedJournal.kind === 'memory') {
+        if (snap.meta) this.sharedJournal.markPriorEpoch();
+        if (snap.entries.length) this.journal.restore(snap.entries);
+      }
+      if (this.environment.restoreRuntimeState && snap.state && this.stateAuthority.kind === 'memory') {
+        await this.stateAuthority.restore(snap.state);
+      }
     } catch (err) {
       warn('backup_restore_failed', `runtime backup not restored: ${(err as Error).message}`);
     }
     try {
-      await backend.writeMeta(envId, { epoch: this.journal.epoch, startedAt: this.journal.epochStartedAt });
+      await backend.writeMeta(envId, {
+        epoch: this.sharedJournal.epoch,
+        startedAt: this.sharedJournal.epochStartedAt
+      });
       if (!this.environment.restoreRuntimeState) await backend.clearState(envId);
     } catch (err) {
       warn('backup_flush_failed', `runtime backup meta not written: ${(err as Error).message}`);
     }
+    if (this.sharedJournal.kind !== 'memory') return;
     this.backup = new RuntimeBackupFlusher(
       backend,
       envId,
@@ -976,21 +1078,27 @@ export class MockServer {
   }
 
   getBuckets() {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of this.buckets) out[k] = v;
-    return out;
+    return { ...this.bucketMirror };
   }
 
-  private seedBuckets() {
-    this.buckets.clear();
-    for (const bucket of this.environment.data) {
-      this.buckets.set(bucket.id, parseBucket(bucket.value));
+  private async seedBuckets(force: boolean) {
+    const fromDefinition: Record<string, unknown> = {};
+    for (const bucket of this.environment.data ?? []) {
+      fromDefinition[bucket.id] = parseBucket(bucket.value);
+    }
+    await this.sharedBuckets.seed(fromDefinition, { force });
+    this.bucketMirror = await this.sharedBuckets.snapshot();
+  }
+
+  private async refreshBucketMirror() {
+    try {
+      this.bucketMirror = await this.sharedBuckets.snapshot();
+    } catch {
+      /* keep last mirror on transient Redis errors during templates */
     }
   }
 
   private templateContext(req: Request) {
-    const data: Record<string, unknown> = {};
-    for (const [k, v] of this.buckets) data[k] = v;
     return {
       query: req.query,
       body: req.body,
@@ -998,7 +1106,7 @@ export class MockServer {
       params: req.params,
       method: req.method,
       path: req.path,
-      data
+      data: { ...this.bucketMirror }
     };
   }
 
@@ -1078,8 +1186,14 @@ export class MockServer {
             const response =
               selectResponse(req, route.responses) ?? route.responses[0];
             const bucketId = response?.databucketId || route.path.replace(/\W+/g, '_') || 'default';
-            if (!this.buckets.has(bucketId)) this.buckets.set(bucketId, []);
-            const result = handleCrud(req, res, this.buckets, bucketId);
+            await this.sharedBuckets.ensureBucket(bucketId);
+            const idParam = req.params.id;
+            const result = await this.sharedBuckets.handle(bucketId, {
+              method: req.method,
+              id: Array.isArray(idParam) ? idParam[0] : idParam,
+              body: req.body
+            });
+            await this.refreshBucketMirror();
             if (result.statusCode === 204) res.status(204).end();
             else res.status(result.statusCode).json(result.body);
             this.pushLog(
@@ -1095,6 +1209,16 @@ export class MockServer {
               })
             );
           } catch (error) {
+            if (error instanceof AuthorityUnavailableError) {
+              if (!res.headersSent) {
+                res.setHeader('Retry-After', String(error.retryAfterSec));
+                res.status(503).json({
+                  error: 'Runtime state authority unavailable; retry shortly',
+                  reason: 'authority_unavailable'
+                });
+              }
+              return;
+            }
             next(error);
           }
         };
@@ -1118,12 +1242,32 @@ export class MockServer {
         const started = Date.now();
         try {
           markJournal(res, { matchedBy: 'route', matchedRouteId: route.id });
-          // SQ-7 / Q7: take the next response on arrival, before any await
-          const pick = this.routeState.pick(req, route);
+          // SQ-7 / Q7: take the next response on arrival (authority may await Redis)
+          const pick = await this.stateAuthority.pick(req, route);
           await this.applyEnvLatency();
           await this.handleHttpRoute(route, req, res, started, pick);
           void this.fireCallbacks(route);
         } catch (error) {
+          if (error instanceof AuthorityUnavailableError) {
+            if (!res.headersSent) {
+              res.setHeader('Retry-After', String(error.retryAfterSec));
+              res.status(503).json({
+                error: 'Runtime state authority unavailable; retry shortly',
+                reason: 'authority_unavailable'
+              });
+            }
+            return;
+          }
+          if (error instanceof AuthorityEpochMismatchError) {
+            if (!res.headersSent) {
+              res.setHeader('Retry-After', '1');
+              res.status(409).json({
+                error: 'Session epoch changed; retry the request',
+                reason: 'epoch_mismatch'
+              });
+            }
+            return;
+          }
           // M4: a route that cannot be sent (e.g. a bad header saved before
           // validation existed) answers with a logged JSON 500, never the
           // HTML error page
@@ -1571,51 +1715,51 @@ export class MockServer {
    * failedChecks and X-Mockora-Cassette: miss, distinct from a recorded 404.
    */
   private async handleReplayFallback(req: Request, res: ExpressResponse, started: number) {
-    const session = this.cassetteSession;
     const method = req.method.toUpperCase();
     const path = normalizeRequestPath(req.originalUrl, this.redactParams());
     const bodyHash = hashBody(rawBodyOf(req), req.headers['content-type'], this.options.hashKey);
     const idemKey = getIdempotencyKey(headersFromReq(req.headers));
-    const scope = idemKey ? session.idempotencyScope(method, path, idemKey) : null;
+    const scope = idemKey
+      ? this.stateAuthority.cassetteSession().idempotencyScope(method, path, idemKey)
+      : null;
 
-    if (scope) {
-      const cached = session.idempotency.get(scope);
-      if (cached) {
-        if (cached.bodyHash !== bodyHash) {
-          this.jsonError(req, res, started, 'replay', 422, {
-            error: 'Idempotency-Key reused with a different request body',
-            key: idemKey
-          });
-          return;
-        }
-        // ID-3: same key + same body: cached response, nothing consumed
-        markJournal(res, { matchedBy: 'cassette', idempotentReplay: true });
-        const sent = this.sendInteraction(res, cached.interaction, {
-          'X-Mockora-Cassette': 'hit',
-          'X-Idempotent-Replay': 'true'
+    let result;
+    try {
+      result = await this.stateAuthority.consumeReplay({
+        doc: this.cassette,
+        req: { method, path, bodyHash },
+        mode: this.environment.cassetteMatchMode ?? 'occurrence',
+        idempotencyScope: scope,
+        idempotencyBodyHash: bodyHash
+      });
+    } catch (error) {
+      if (error instanceof AuthorityUnavailableError) {
+        res.setHeader('Retry-After', String(error.retryAfterSec));
+        res.status(503).json({
+          error: 'Runtime state authority unavailable; retry shortly',
+          reason: 'authority_unavailable'
         });
-        this.pushLog(
-          this.buildLog({
-            req,
-            started,
-            statusCode: cached.interaction.response.status,
-            mode: 'replay',
-            responseHeaders: flattenHeaders(sent.headers),
-            responseBody: logBody(sent.headers, sent.body),
-            fault: 'idempotent-replay'
-          })
-        );
         return;
       }
+      if (error instanceof AuthorityEpochMismatchError) {
+        res.setHeader('Retry-After', '1');
+        res.status(409).json({
+          error: 'Session epoch changed; retry the request',
+          reason: 'epoch_mismatch'
+        });
+        return;
+      }
+      throw error;
     }
 
-    const matched = matchInteraction(
-      this.cassette,
-      session,
-      { method, path, bodyHash },
-      this.environment.cassetteMatchMode ?? 'occurrence'
-    );
-    if (!matched.ok) {
+    if (result.kind === 'idempotency_conflict') {
+      this.jsonError(req, res, started, 'replay', 422, {
+        error: 'Idempotency-Key reused with a different request body',
+        key: idemKey
+      });
+      return;
+    }
+    if (result.kind === 'miss') {
       this.jsonError(
         req,
         res,
@@ -1624,7 +1768,7 @@ export class MockServer {
         404,
         {
           error: 'No cassette interaction matched',
-          failedChecks: matched.failedChecks,
+          failedChecks: result.failedChecks,
           method,
           path
         },
@@ -1633,20 +1777,19 @@ export class MockServer {
       return;
     }
 
-    applyReplayMatch(session, matched.interaction);
-    markJournal(res, { matchedBy: 'cassette' });
-    if (scope) {
-      session.idempotency.set(scope, { bodyHash, interaction: matched.interaction });
-    }
-    const sent = this.sendInteraction(res, matched.interaction, { 'X-Mockora-Cassette': 'hit' });
+    markJournal(res, { matchedBy: 'cassette', idempotentReplay: Boolean(result.idempotent) });
+    const extra: Record<string, string> = { 'X-Mockora-Cassette': 'hit' };
+    if (result.idempotent) extra['X-Idempotent-Replay'] = 'true';
+    const sent = this.sendInteraction(res, result.interaction, extra);
     this.pushLog(
       this.buildLog({
         req,
         started,
-        statusCode: matched.interaction.response.status,
+        statusCode: result.interaction.response.status,
         mode: 'replay',
         responseHeaders: flattenHeaders(sent.headers),
-        responseBody: logBody(sent.headers, sent.body)
+        responseBody: logBody(sent.headers, sent.body),
+        ...(result.idempotent ? { fault: 'idempotent-replay' as const } : {})
       })
     );
   }
@@ -1734,8 +1877,9 @@ export class MockServer {
     req: Request,
     res: ExpressResponse,
     started: number,
-    pick = this.routeState.pick(req, route)
+    pick?: Awaited<ReturnType<RuntimeStateAuthority['pick']>>
   ) {
+    pick = pick ?? (await this.stateAuthority.pick(req, route));
     if (pick.kind === 'exhausted') {
       // SQ-2 / Q3
       const body = { error: 'Sequence exhausted', reason: 'sequence_exhausted', routeId: route.id };
@@ -1857,6 +2001,7 @@ export class MockServer {
     // static (default). BF-5: the rendered body goes out byte-for-byte
     // (whitespace and key order kept) whatever the editor's bodyFormat; JSON
     // is parsed only for the request log.
+    if (this.sharedBuckets.kind === 'redis') await this.refreshBucketMirror();
     const rendered = renderTemplate(response.body, this.templateContext(req));
     const headers = headersToMulti(response.headers);
     // L16: no Content-Type row → the editor's body format decides (not text/html)
@@ -1901,13 +2046,47 @@ export class MockServer {
     started: number
   ) {
     const config = response.sse ?? { source: 'events' as const, events: [], afterLast: 'close' as const };
-    if (this.streams.size >= this.sseLimits.maxConcurrentStreams) {
-      // SE-7 / E5
-      res.setHeader('Retry-After', '2');
-      res.status(503).json({ error: 'Too many open streams', reason: 'stream_limit', limit: this.sseLimits.maxConcurrentStreams });
-      return;
+    let acquired = false;
+    try {
+      const admit = await this.sharedSseGate.tryAcquire(this.sseLimits.maxConcurrentStreams);
+      if (admit === 'limit') {
+        // SE-7 / E5 (cluster-wide when Redis-backed)
+        res.setHeader('Retry-After', '2');
+        res.status(503).json({
+          error: 'Too many open streams',
+          reason: 'stream_limit',
+          limit: this.sseLimits.maxConcurrentStreams
+        });
+        return;
+      }
+      acquired = true;
+    } catch (error) {
+      if (error instanceof AuthorityUnavailableError) {
+        res.setHeader('Retry-After', String(error.retryAfterSec));
+        res.status(503).json({
+          error: 'Runtime state authority unavailable; retry shortly',
+          reason: 'authority_unavailable'
+        });
+        return;
+      }
+      throw error;
     }
-    const epoch = this.cassetteSession.epoch;
+    let epoch: string;
+    try {
+      // Fresh Redis epoch so Last-Event-ID resume sees peer-pod session resets
+      epoch = await this.stateAuthority.cassetteEpoch();
+    } catch (error) {
+      if (acquired) void this.sharedSseGate.release().catch(() => undefined);
+      if (error instanceof AuthorityUnavailableError) {
+        res.setHeader('Retry-After', String(error.retryAfterSec));
+        res.status(503).json({
+          error: 'Runtime state authority unavailable; retry shortly',
+          reason: 'authority_unavailable'
+        });
+        return;
+      }
+      throw error;
+    }
     const events = config.events ?? [];
     const lastEventId = req.header('last-event-id') ?? undefined;
     const start = config.source === 'script' ? { kind: 'fresh' as const, index: 0 as const } : resolveSseStart(lastEventId, events, epoch);
@@ -1919,7 +2098,7 @@ export class MockServer {
     // SE-10: the stream's journal entry exists from the moment it opens
     if (ctx && !this.fencing) {
       ctx.done = true;
-      ctx.entry = this.journalAppend(req, ctx, 200, { open: true, events: 0 });
+      ctx.entry = await this.journalAppendAsync(req, ctx, 200, { open: true, events: 0 });
     }
     this.pushLog(
       this.buildLog({
@@ -1936,8 +2115,14 @@ export class MockServer {
     const closed = new Promise<void>((resolve) =>
       stream.onEnd((reason) => {
         this.streams.delete(stream);
+        if (acquired) {
+          acquired = false;
+          void this.sharedSseGate.release().catch(() => undefined);
+        }
         if (ctx?.entry) {
-          this.journal.update(ctx.entry, { stream: { open: false, events: stream.events, endReason: reason } });
+          void this.sharedJournal.update(ctx.entry, {
+            stream: { open: false, events: stream.events, endReason: reason }
+          });
         }
         if (reason === 'backpressure') {
           this.options.onWarning?.('sse_backpressure', `SSE stream on ${route.path} dropped: client not reading (1 MB buffer full)`);
@@ -1979,6 +2164,7 @@ export class MockServer {
         await Promise.race([sleep(wait), closed]);
       }
       if (stream.closed) return;
+      if (this.sharedBuckets.kind === 'redis') await this.refreshBucketMirror();
       const data = renderTemplate(event.data ?? '', this.templateContext(req));
       if (!stream.send({ id: sseEventId(event, epoch, index), event: event.event, retry: event.retry, data })) return;
       if (dropAfter !== null && index + 1 === dropAfter) {

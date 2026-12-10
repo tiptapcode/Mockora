@@ -21,7 +21,11 @@ web:
       memory: 1Gi
 
 api:
-  replicaCount: 1
+  # Scale >1 with MOCKORA_REDIS_AUTHORITY (chart default). Requires HA Redis.
+  # Extreme single-env QPS still serialises on one Redis key — split envs or
+  # vertical Redis, do not expect infinite horizontal scale of one sequence.
+  replicaCount: 2
+  redisAuthority: true
   service:
     mockPortStart: 4010
     mockPortEnd: 4050
@@ -70,6 +74,8 @@ postgresql:
     size: 50Gi
 
 redis:
+  # Chart ships a single Redis replica. For MOCKORA_REDIS_AUTHORITY in production,
+  # point externalRedisUrl at a managed HA Redis (Sentinel/Cluster) instead.
   enabled: true
   persistence:
     size: 10Gi

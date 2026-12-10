@@ -16,6 +16,8 @@ export type RuntimeRegistration = {
 };
 
 const KEY = (id: string) => `mockora:runtime:${id}`;
+/** Multipod: one registration JSON per pod for an environment. */
+const MEMBERS = (id: string) => `mockora:runtime:members:${id}`;
 /** A2: environments that should be running somewhere (takeover candidates). */
 const DESIRED = 'mockora:runtime:desired';
 const CONTROL = 'mockora:runtime:control';
@@ -26,6 +28,7 @@ export type RuntimeControl = { type: 'stop'; environmentId: string; from: string
 /**
  * Advertises which pod owns a running mock so the gateway can proxy cross-pod.
  * Falls back to local-only map when Redis is unavailable.
+ * With Redis authority (multipod), every healthy serving pod is a member.
  */
 export class RuntimeRegistry {
   private local = new Map<string, RuntimeRegistration>();
@@ -33,6 +36,8 @@ export class RuntimeRegistry {
   private sub: Redis | null = null;
   private controlHandlers = new Set<(msg: RuntimeControl) => void>();
   instanceId = '';
+  /** When true, register/resolve use the multi-member set. */
+  multiMember = false;
   readonly podId =
     process.env.POD_NAME ||
     process.env.HOSTNAME ||
@@ -94,11 +99,21 @@ export class RuntimeRegistry {
     };
     this.local.set(environmentId, entry);
     if (this.redis) {
-      await this.redis
-        .multi()
-        .set(KEY(environmentId), JSON.stringify(entry), 'EX', TTL_SEC)
-        .sadd(DESIRED, environmentId)
-        .exec();
+      if (this.multiMember) {
+        await this.redis
+          .multi()
+          .hset(MEMBERS(environmentId), this.podId, JSON.stringify(entry))
+          .expire(MEMBERS(environmentId), TTL_SEC)
+          .set(KEY(environmentId), JSON.stringify(entry), 'EX', TTL_SEC)
+          .sadd(DESIRED, environmentId)
+          .exec();
+      } else {
+        await this.redis
+          .multi()
+          .set(KEY(environmentId), JSON.stringify(entry), 'EX', TTL_SEC)
+          .sadd(DESIRED, environmentId)
+          .exec();
+      }
     }
     return entry;
   }
@@ -107,7 +122,24 @@ export class RuntimeRegistry {
   async unregister(environmentId: string) {
     this.local.delete(environmentId);
     if (this.redis) {
-      await this.redis.multi().del(KEY(environmentId)).srem(DESIRED, environmentId).exec();
+      if (this.multiMember) {
+        await this.redis
+          .multi()
+          .hdel(MEMBERS(environmentId), this.podId)
+          .del(KEY(environmentId))
+          .srem(DESIRED, environmentId)
+          .exec();
+      } else {
+        await this.redis.multi().del(KEY(environmentId)).srem(DESIRED, environmentId).exec();
+      }
+    }
+  }
+
+  /** Leave membership without clearing desired (pod stop / drain). */
+  async leave(environmentId: string) {
+    this.local.delete(environmentId);
+    if (this.redis && this.multiMember) {
+      await this.redis.hdel(MEMBERS(environmentId), this.podId);
     }
   }
 
@@ -130,6 +162,10 @@ export class RuntimeRegistry {
     const local = this.local.get(environmentId);
     if (local) return local;
     if (!this.redis) return null;
+    if (this.multiMember) {
+      const members = await this.resolveAll(environmentId);
+      return members[0] ?? null;
+    }
     const raw = await this.redis.get(KEY(environmentId));
     if (!raw) return null;
     try {
@@ -137,6 +173,33 @@ export class RuntimeRegistry {
     } catch {
       return null;
     }
+  }
+
+  /** All healthy registered endpoints for an environment (multipod). */
+  async resolveAll(environmentId: string): Promise<RuntimeRegistration[]> {
+    const local = this.local.get(environmentId);
+    if (!this.redis) return local ? [local] : [];
+    if (!this.multiMember) {
+      if (local) return [local];
+      const raw = await this.redis.get(KEY(environmentId));
+      if (!raw) return [];
+      try {
+        return [JSON.parse(raw) as RuntimeRegistration];
+      } catch {
+        return [];
+      }
+    }
+    const all = await this.redis.hgetall(MEMBERS(environmentId));
+    const out: RuntimeRegistration[] = [];
+    for (const raw of Object.values(all)) {
+      try {
+        out.push(JSON.parse(raw) as RuntimeRegistration);
+      } catch {
+        /* skip */
+      }
+    }
+    if (local && !out.some((r) => r.podId === local.podId)) out.push(local);
+    return out;
   }
 
   listLocal() {

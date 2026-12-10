@@ -65,7 +65,14 @@ export const SETTINGS = [
 
   // ---- storage ----
   { name: 'DATABASE_URL', kind: 'url', group: 'storage', secret: true, description: 'Postgres connection URL. Unset = file storage in MOCKORA_DATA_DIR.' },
-  { name: 'REDIS_URL', kind: 'url', group: 'storage', secret: true, description: 'Redis URL (cache bus, leases, shared rate limits). Server mode only.' },
+  { name: 'REDIS_URL', kind: 'url', group: 'storage', secret: true, description: 'Redis URL (cache bus, leases, shared rate limits, optional atomic authority). Server mode only.' },
+  {
+    name: 'MOCKORA_REDIS_AUTHORITY',
+    kind: 'bool',
+    group: 'storage',
+    description:
+      'Use Redis Lua as the atomic sequence/scenario/cassette authority so any healthy API pod can serve the same environment. Requires REDIS_URL. Off keeps exclusive lease ownership (rollback).'
+  },
   { name: 'MOCKORA_REDIS_CHANNEL', kind: 'string', group: 'storage', default: 'mockora:cache', description: 'Redis pub/sub channel for cache invalidation.' },
   { name: 'MOCKORA_DATA_DIR', kind: 'string', group: 'storage', description: 'Data directory for file storage, audit and runtime backups. Defaults to ./data.' },
   { name: 'PG_POOL_MAX', kind: 'int', group: 'storage', default: '20', min: 1, description: 'Postgres pool size.' },

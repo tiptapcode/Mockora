@@ -15,14 +15,14 @@ export type RoutePick =
   | { kind: 'none' };
 
 /** mulberry32: small, fast, and reproducible for a given seed (Q10). */
-function nextRandom(state: number): { value: number; state: number } {
+export function nextRandom(state: number): { value: number; state: number } {
   let t = (state + 0x6d2b79f5) >>> 0;
   let r = Math.imul(t ^ (t >>> 15), t | 1);
   r ^= r + Math.imul(r ^ (r >>> 7), r | 61);
   return { value: ((r ^ (r >>> 14)) >>> 0) / 4294967296, state: t };
 }
 
-function seedOf(seed: string | undefined): number {
+export function seedOf(seed: string | undefined): number {
   if (seed === undefined || seed === '') return (Math.random() * 2 ** 32) >>> 0;
   let h = 2166136261;
   for (let i = 0; i < seed.length; i += 1) {
@@ -30,6 +30,55 @@ function seedOf(seed: string | undefined): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+export type PickPlan =
+  | { kind: 'none' }
+  | { kind: 'ruled'; response: RouteResponse }
+  | {
+      kind: 'sequence';
+      list: RouteResponse[];
+      sequenceEnd: 'loop' | 'stick-on-last' | '404';
+    }
+  | { kind: 'random'; list: RouteResponse[]; seed?: string };
+
+/**
+ * Local match planning: scenario filter + rules. Sequence / random advance is
+ * left to the authority (memory or Redis) so multipod stays globally ordered.
+ */
+export function planPick(
+  req: Request,
+  route: RouteDefinition,
+  scenarioState: (name: string) => string
+): PickPlan {
+  const eligible = route.responses.filter(
+    (r) =>
+      r.enabled &&
+      (!r.scenario?.requiredState || scenarioState(r.scenario.name) === r.scenario.requiredState)
+  );
+  if (!eligible.length) return { kind: 'none' };
+  const ruled = matchByRules(req, eligible);
+  if (ruled) return { kind: 'ruled', response: ruled };
+  const mode = route.responseMode ?? 'rules';
+  if (mode === 'rules') {
+    const picked = selectResponse(req, eligible);
+    return picked ? { kind: 'ruled', response: picked } : { kind: 'none' };
+  }
+  const list = eligible.filter((r) => r.rules.length === 0);
+  if (!list.length) return { kind: 'none' };
+  if (mode === 'random') return { kind: 'random', list, seed: route.randomSeed };
+  return { kind: 'sequence', list, sequenceEnd: route.sequenceEnd ?? 'loop' };
+}
+
+export function resolveSequenceIndex(
+  position: number,
+  listLength: number,
+  sequenceEnd: 'loop' | 'stick-on-last' | '404'
+): { kind: 'index'; index: number } | { kind: 'exhausted' } {
+  if (position < listLength) return { kind: 'index', index: position };
+  if (sequenceEnd === '404') return { kind: 'exhausted' };
+  if (sequenceEnd === 'stick-on-last') return { kind: 'index', index: listLength - 1 };
+  return { kind: 'index', index: position % listLength };
 }
 
 /**
@@ -54,40 +103,22 @@ export class RouteStateStore {
    * random / default). The sequence advances only when no rule matched (Q4).
    */
   pick(req: Request, route: RouteDefinition): RoutePick {
-    const eligible = route.responses.filter(
-      (r) =>
-        r.enabled &&
-        (!r.scenario?.requiredState ||
-          this.scenarioState(r.scenario.name) === r.scenario.requiredState)
-    );
-    if (!eligible.length) return { kind: 'none' };
-    const ruled = matchByRules(req, eligible);
-    if (ruled) return this.taken(ruled);
-    const mode = route.responseMode ?? 'rules';
-    if (mode === 'rules') {
-      const picked = selectResponse(req, eligible);
-      return picked ? this.taken(picked) : { kind: 'none' };
-    }
-    // Responses with rules that did not match are not part of the list.
-    const list = eligible.filter((r) => r.rules.length === 0);
-    if (!list.length) return { kind: 'none' };
-    if (mode === 'random') {
-      const state = this.rng.get(route.id) ?? seedOf(route.randomSeed);
+    const plan = planPick(req, route, (n) => this.scenarioState(n));
+    if (plan.kind === 'none') return { kind: 'none' };
+    if (plan.kind === 'ruled') return this.taken(plan.response);
+    if (plan.kind === 'random') {
+      const state = this.rng.get(route.id) ?? seedOf(plan.seed);
       const next = nextRandom(state);
       this.rng.set(route.id, next.state);
       this.version += 1;
-      return this.taken(list[Math.floor(next.value * list.length)]!);
+      return this.taken(plan.list[Math.floor(next.value * plan.list.length)]!);
     }
     const position = this.sequences.get(route.id) ?? 0;
-    let index = position;
-    if (position >= list.length) {
-      const end = route.sequenceEnd ?? 'loop';
-      if (end === '404') return { kind: 'exhausted' };
-      index = end === 'stick-on-last' ? list.length - 1 : position % list.length;
-    }
+    const resolved = resolveSequenceIndex(position, plan.list.length, plan.sequenceEnd);
+    if (resolved.kind === 'exhausted') return { kind: 'exhausted' };
     this.sequences.set(route.id, position + 1);
     this.version += 1;
-    return this.taken(list[index]!, position);
+    return this.taken(plan.list[resolved.index]!, position);
   }
 
   private taken(response: RouteResponse, position?: number): RoutePick {

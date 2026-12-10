@@ -48,6 +48,7 @@ import {
   OpenApiImportError,
   type ImportMergeResult,
   type OpenApiImportResult,
+  AuthorityUnavailableError,
   JournalEpochChangedError,
   listenConfigKey,
   routeFromLog,
@@ -127,6 +128,7 @@ import { isDesktopMode } from './db/pool.js';
 import { RuntimeRegistry } from './gateway/runtime-registry.js';
 import { EnvLeaseManager, LeaseHeldError } from './gateway/env-lease.js';
 import { resolveOwner } from './gateway/mock-gateway.js';
+import { redisAuthorityEnabled } from './state/redis-runtime-authority.js';
 import { OrgHashKeys, newMasterSecret } from './cassette-hash-key.js';
 import {
   applyHttpMiddleware,
@@ -228,15 +230,24 @@ async function main() {
   }
   await registry.start();
   // A2: leases only matter when several instances share Redis (server mode)
+  // Multipod Redis authority skips exclusive leases for serve correctness.
+  const useRedisAuthority =
+    !isDesktopMode() && Boolean(settingStr('REDIS_URL')) && redisAuthorityEnabled();
   if (!isDesktopMode() && settingStr('REDIS_URL')) {
     lease.connect(settingStr('REDIS_URL')!);
     await lease.ready();
   }
   registry.instanceId = lease.instanceId;
-  runtime.setLease(lease, (environmentId, reason) => {
-    registry.forgetLocal(environmentId);
-    log.warn('runtime.fenced', { environmentId, reason });
-  });
+  if (useRedisAuthority) {
+    registry.multiMember = true;
+    runtime.setRedisAuthority(settingStr('REDIS_URL')!);
+    log.info('runtime.redis_authority', { enabled: true });
+  } else {
+    runtime.setLease(lease, (environmentId, reason) => {
+      registry.forgetLocal(environmentId);
+      log.warn('runtime.fenced', { environmentId, reason });
+    });
+  }
   runtime.setSecurity({
     // H-7: per-org HMAC key for cassette body hashes
     hashKeyFor: (env) => hashKeys.forOrg(store.organizationOf(env) ?? 'unscoped'),
@@ -284,7 +295,7 @@ async function main() {
         // A5: hot-swap; restart only when the listen config changed
         const applied = await runtime.apply(env);
         if (applied.restarted) {
-          await registry.register(env.id, env.port, applied.status.fencingToken);
+          await registry.register(env.id, applied.status.port, applied.status.fencingToken);
         }
       }
     }
@@ -309,20 +320,22 @@ async function main() {
    * E4 takeover: an environment that should be running (desired set) but has
    * no live lease is started here. Lease NX makes exactly one instance win;
    * the winner starts at INITIAL with a new session epoch (X41).
+   * With Redis authority, every healthy pod starts desired envs (shared serve).
    */
   let takeoverBusy = false;
   async function takeoverTick() {
-    if (takeoverBusy || !lease.enabled) return;
+    if (takeoverBusy) return;
+    if (!useRedisAuthority && !lease.enabled) return;
     takeoverBusy = true;
     try {
       for (const id of await registry.desired()) {
         const env = store.get(id);
         if (!env || runtime.getRunningServer(id)) continue;
-        if (await lease.holder(id)) continue;
+        if (!useRedisAuthority && (await lease.holder(id))) continue;
         try {
           const status = await runtime.start(env);
-          await registry.register(id, env.port, status.fencingToken);
-          log.info('lease.takeover', {
+          await registry.register(id, status.port, status.fencingToken);
+          log.info(useRedisAuthority ? 'runtime.warm_start' : 'lease.takeover', {
             environmentId: id,
             token: status.fencingToken,
             sessionEpoch: status.sessionEpoch
@@ -345,7 +358,7 @@ async function main() {
       takeoverBusy = false;
     }
   }
-  if (lease.enabled) {
+  if (lease.enabled || useRedisAuthority) {
     const every = settingInt('MOCKORA_TAKEOVER_INTERVAL_MS') ?? 1000;
     setInterval(() => void takeoverTick(), every + Math.floor(Math.random() * 250)).unref();
   }
@@ -738,12 +751,29 @@ async function main() {
 
   app.get('/api/metrics', policy({ public: 'ignore-credentials' }), (_req, res) => {
     const stats = store.stats();
+    let authorityRtt = 0;
+    let authorityShed = 0;
+    let authorityEpochMismatch = 0;
+    let authorityErrors = 0;
+    for (const id of runtime.localIds()) {
+      const m = runtime.authorityMetrics(id);
+      if (!m) continue;
+      authorityRtt = Math.max(authorityRtt, m.redisRttMs);
+      authorityShed += m.shedCount;
+      authorityEpochMismatch += m.epochMismatchCount;
+      authorityErrors += m.errorCount;
+    }
     res.type('text/plain').send(
       renderPrometheus({
         cache_size: stats.cacheSize,
         sse_clients: studioBus.size,
         redis: stats.redis ? 1 : 0,
-        postgres: stats.postgres ? 1 : 0
+        postgres: stats.postgres ? 1 : 0,
+        redis_authority: useRedisAuthority ? 1 : 0,
+        redis_authority_rtt_ms: authorityRtt,
+        redis_authority_shed_count: authorityShed,
+        redis_authority_epoch_mismatch: authorityEpochMismatch,
+        redis_authority_error_count: authorityErrors
       })
     );
   });
@@ -1902,7 +1932,7 @@ async function main() {
       }
       // A2: register (and mark desired) before answering, so the takeover
       // loop and other instances see the owner as soon as the client does.
-      await registry.register(env.id, env.port, status.fencingToken).catch(() => undefined);
+      await registry.register(env.id, status.port, status.fencingToken).catch(() => undefined);
       res.json(status);
       studioBus.publish({
         type: 'runtime.status',
@@ -2088,7 +2118,7 @@ async function main() {
       if (!env) return;
       if (await onOwner(req, res, env)) return;
       const running = runtime.getRunningServer(env.id);
-      const epoch = running ? running.resetCassetteSession() : null;
+      const epoch = running ? await running.resetCassetteSession() : null;
       res.json({ ok: true, session: epoch ? { epoch } : null });
     })
   );
@@ -2152,9 +2182,17 @@ async function main() {
       if (!running) return;
       res.setHeader('Cache-Control', 'no-store');
       try {
-        const result = running.verify((req.body ?? {}) as VerifyRequest);
+        const result = await running.verify((req.body ?? {}) as VerifyRequest);
         res.json(redactsTraffic(req) ? redactVerifyResult(result) : result);
       } catch (err) {
+        if (err instanceof AuthorityUnavailableError) {
+          res.setHeader('Retry-After', String(err.retryAfterSec));
+          res.status(503).json({
+            error: 'Runtime state authority unavailable; retry shortly',
+            reason: 'authority_unavailable'
+          });
+          return;
+        }
         if (err instanceof JournalEpochChangedError) {
           res.status(409).json({
             error: err.message,
@@ -2197,7 +2235,7 @@ async function main() {
           res.status(400).json({ error: 'cursor is not a value this API returned', reason: 'invalid_cursor' });
           return;
         }
-        const epoch = running.listRequests({ limit: 1 }).epoch;
+        const epoch = (await running.listRequests({ limit: 1 })).epoch;
         if (c.epoch !== epoch) {
           res.status(409).json({
             error: 'The journal was reset or failed over since this cursor was issued',
@@ -2210,14 +2248,28 @@ async function main() {
         beforeSeq = c.beforeSeq;
       }
       res.setHeader('Cache-Control', 'no-store');
-      const { more, ...listed } = running.listRequests({
-        unmatched: q.unmatched === 'true' || q.unmatched === '1',
-        matchedBy,
-        // R3-6: a page is at most MAX_ROWS (200); larger asks are clamped, not
-        // rejected, and nextCursor reaches the rest
-        limit: Math.min(Math.max(1, Math.floor(Number(q.limit)) || MAX_ROWS), MAX_ROWS),
-        beforeSeq
-      });
+      let listedPage;
+      try {
+        listedPage = await running.listRequests({
+          unmatched: q.unmatched === 'true' || q.unmatched === '1',
+          matchedBy,
+          // R3-6: a page is at most MAX_ROWS (200); larger asks are clamped, not
+          // rejected, and nextCursor reaches the rest
+          limit: Math.min(Math.max(1, Math.floor(Number(q.limit)) || MAX_ROWS), MAX_ROWS),
+          beforeSeq
+        });
+      } catch (err) {
+        if (err instanceof AuthorityUnavailableError) {
+          res.setHeader('Retry-After', String(err.retryAfterSec));
+          res.status(503).json({
+            error: 'Runtime state authority unavailable; retry shortly',
+            reason: 'authority_unavailable'
+          });
+          return;
+        }
+        throw err;
+      }
+      const { more, ...listed } = listedPage;
       const first = listed.requests[0];
       const nextCursor = more && first ? encodeJournalCursor({ epoch: listed.epoch, beforeSeq: first.seq }) : null;
       res.json({
@@ -2251,7 +2303,11 @@ async function main() {
       if (await onOwner(req, res, env)) return;
       const running = runtime.getRunningServer(env.id);
       res.setHeader('Cache-Control', 'no-store');
-      res.json(running ? { running: true, ...running.scenarioView() } : { running: false, scenarios: {}, routes: [] });
+      res.json(
+        running
+          ? { running: true, ...(await running.scenarioView()) }
+          : { running: false, scenarios: {}, routes: [] }
+      );
     })
   );
 

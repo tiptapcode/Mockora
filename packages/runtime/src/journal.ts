@@ -531,7 +531,17 @@ function satisfies(count: VerifyCount, n: number) {
   return true;
 }
 
-export function verifyJournal(journal: RequestJournal, req: VerifyRequest, now = Date.now()): VerifyResult {
+/** Minimal surface verify needs — memory journal or a Redis-loaded view. */
+export type JournalVerifyView = {
+  epoch: string;
+  epochStartedAt: number;
+  hasPriorEpoch: boolean;
+  limits: JournalLimits;
+  all(): JournalEntry[];
+  secretHeaderHmac(name: string, value: string): string | null;
+};
+
+export function verifyJournal(journal: JournalVerifyView, req: VerifyRequest, now = Date.now()): VerifyResult {
   const count = normalizeCount(req.count);
   const atLeastOnly = count.atLeast !== undefined && count.exactly === undefined && count.atMost === undefined;
   const c = compile(req, journal.limits.maxAgeMs, now);

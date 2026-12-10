@@ -35,6 +35,7 @@ function failoverGap(res: Response, environmentId: string, detail: string) {
 /**
  * A2: where should a request for this environment go?
  * - this instance owns it: the local mock;
+ * - shared Redis authority: any healthy local mock, else any registered peer;
  * - a live lease elsewhere: the owner's registered address (non-owner proxy);
  * - desired but no live owner (or the registry lags the lease): failover gap.
  */
@@ -51,10 +52,38 @@ export async function resolveOwner(
   const local = deps.runtime.status(environmentId, env);
   if (local.running) {
     if (deps.runtime.isLocalOwner(environmentId)) {
-      return { kind: 'local', host: '127.0.0.1', port: env.port };
+      // Use the running instance port (may be remapped under shared authority).
+      return { kind: 'local', host: '127.0.0.1', port: local.port };
     }
     return { kind: 'gap', detail: 'lease_lost' };
   }
+
+  // Multipod Redis authority: serve via any registered healthy peer; fail closed
+  // when Redis cannot be reached (stateful transitions need the authority).
+  if (deps.runtime.usesSharedAuthority) {
+    const lease = deps.lease;
+    if (lease?.enabled && !lease.redisReady()) {
+      return { kind: 'gap', detail: 'redis_unavailable' };
+    }
+    try {
+      const members = await deps.registry.resolveAll(environmentId);
+      const peer = members.find((m) => m.podId !== deps.registry.podId) ?? members[0];
+      if (peer) {
+        return { kind: 'remote', host: peer.host, port: peer.port, apiBase: peer.apiBase };
+      }
+      if (await deps.registry.isDesired(environmentId)) {
+        return { kind: 'gap', detail: 'no_live_owner' };
+      }
+      return { kind: 'none' };
+    } catch (err) {
+      log.warn('gateway.owner_lookup_failed', {
+        environmentId,
+        error: err instanceof Error ? err.message : String(err)
+      });
+      return { kind: 'gap', detail: 'redis_unavailable' };
+    }
+  }
+
   const lease = deps.lease;
   // N-2: an instance cut off from Redis cannot tell who owns the environment.
   // Answer the failover gap (503 + Retry-After), never a 500 from ioredis.

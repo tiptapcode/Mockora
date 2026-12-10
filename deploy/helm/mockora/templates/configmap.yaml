@@ -8,3 +8,5 @@ data:
   MOCKORA_PUBLIC_HOST: {{ .Values.publicHost | quote }}
   MOCKORA_API_URL: {{ printf "http://%s-api:%v" (include "mockora.fullname" .) .Values.api.service.port | quote }}
   MOCKORA_REDIS_CHANNEL: mockora:cache
+  # Atomic sequence/scenario/cassette authority so any healthy API pod can serve /m/:envId
+  MOCKORA_REDIS_AUTHORITY: {{ ternary "1" "0" (.Values.api.redisAuthority | default true) | quote }}

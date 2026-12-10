@@ -1,9 +1,12 @@
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import {
   MockServer,
   listenConfigKey,
   type EgressPolicy,
   type LogListener,
-  type RuntimeBackend
+  type RuntimeBackend,
+  type RuntimeStateAuthority
 } from '@mockora/runtime';
 import type {
   EnvironmentDefinition,
@@ -15,6 +18,35 @@ import type { CassetteStore } from './cassette-store.js';
 import type { EnvLeaseManager } from './gateway/env-lease.js';
 import { journalLimitsFromEnv } from './journal-limits.js';
 import { log } from './ops/logger.js';
+import {
+  redisAuthorityEnabled,
+  RedisRuntimeStateAuthority
+} from './state/redis-runtime-authority.js';
+import { RedisSharedJournal } from './state/redis-shared-journal.js';
+import { RedisSharedBucketStore } from './state/redis-shared-buckets.js';
+import { RedisSharedSseGate } from './state/redis-shared-sse-gate.js';
+
+/** True when a TCP listen on host:port would succeed right now. */
+function portFree(port: number, host = '127.0.0.1'): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = createServer();
+    s.unref();
+    s.once('error', () => resolve(false));
+    s.listen(port, host, () => s.close(() => resolve(true)));
+  });
+}
+
+function ephemeralPort(host = '127.0.0.1'): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.unref();
+    s.once('error', reject);
+    s.listen(0, host, () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+}
 
 interface RunningInstance {
   server: MockServer;
@@ -25,6 +57,10 @@ interface RunningInstance {
   fence: number | undefined;
   /** A2: set the moment the lease is lost; the mock answers 503 from then on. */
   fenced: boolean;
+  authority?: RuntimeStateAuthority;
+  journal?: RedisSharedJournal;
+  buckets?: RedisSharedBucketStore;
+  sseGate?: RedisSharedSseGate;
 }
 
 
@@ -104,9 +140,26 @@ export class RuntimeManager {
   private logBuffers = new Map<string, RequestLogEntry[]>();
   private logListeners = new Set<LogListener>();
   private cassetteStore: CassetteStore | null = null;
+  private redisAuthorityUrl: string | null = null;
+  /** When true, any healthy pod may serve; Redis is the atomic authority. */
+  private sharedAuthority = false;
 
   setCassetteStore(store: CassetteStore) {
     this.cassetteStore = store;
+  }
+
+  /**
+   * Enable Redis-backed RuntimeStateAuthority for this manager. Skips exclusive
+   * env leases for serve correctness (leases remain available for rollback).
+   */
+  setRedisAuthority(url: string | null) {
+    this.redisAuthorityUrl = url;
+    this.sharedAuthority = Boolean(url) && redisAuthorityEnabled();
+  }
+
+  /** Multipod shared-authority mode (any local healthy mock can serve). */
+  get usesSharedAuthority() {
+    return this.sharedAuthority;
   }
 
   onLog(listener: LogListener) {
@@ -127,7 +180,11 @@ export class RuntimeManager {
   }
 
   resetCassetteSession(environmentId: string) {
-    this.instances.get(environmentId)?.server.resetCassetteSession();
+    return this.instances.get(environmentId)?.server.resetCassetteSession();
+  }
+
+  authorityMetrics(environmentId: string) {
+    return this.instances.get(environmentId)?.authority?.metrics?.();
   }
 
   status(environmentId: string, environment: EnvironmentDefinition): RuntimeStatus {
@@ -181,9 +238,10 @@ export class RuntimeManager {
 
     const store = this.cassetteStore;
     const lease = this.lease;
-    // A2: take the lease first (throws LeaseHeldError), then advance the
-    // stored fence so a deposed owner's late appends are rejected (EN-42).
-    const fence = lease?.enabled ? (await lease.acquire(environment.id)).token : undefined;
+    // Shared Redis authority: any pod may start/serve; skip exclusive lease.
+    // Lease path remains when MOCKORA_REDIS_AUTHORITY is off (rollback).
+    const useShared = this.sharedAuthority;
+    const fence = !useShared && lease?.enabled ? (await lease.acquire(environment.id)).token : undefined;
     let server: MockServer;
     try {
       if (fence !== undefined && store?.advanceFence) {
@@ -206,7 +264,68 @@ export class RuntimeManager {
       : process.env.MOCKORA_CASSETTE_HASH_KEY || undefined;
     const lease = this.lease;
     const holder: { instance?: RunningInstance } = {};
-    const server = new MockServer(environment, {
+    let authority: RuntimeStateAuthority | undefined;
+    let journal: RedisSharedJournal | undefined;
+    let buckets: RedisSharedBucketStore | undefined;
+    let sseGate: RedisSharedSseGate | undefined;
+    if (this.sharedAuthority && this.redisAuthorityUrl) {
+      authority = new RedisRuntimeStateAuthority({
+        url: this.redisAuthorityUrl,
+        environmentId: environment.id
+      });
+      journal = new RedisSharedJournal({
+        url: this.redisAuthorityUrl,
+        environmentId: environment.id,
+        limits: journalLimitsFromEnv(),
+        secretKey: hashKey,
+        redaction: {
+          headers: csv(process.env.MOCKORA_REDACT_HEADERS),
+          queryParams: csv(process.env.MOCKORA_REDACT_QUERY_PARAMS)
+        }
+      });
+      buckets = new RedisSharedBucketStore({
+        url: this.redisAuthorityUrl,
+        environmentId: environment.id
+      });
+      sseGate = new RedisSharedSseGate({
+        url: this.redisAuthorityUrl,
+        environmentId: environment.id
+      });
+      // Soft wait: if Redis is briefly slow at start, still attempt serve and
+      // fail closed per-request rather than blocking environment start forever.
+      const ready = await authority.ready?.();
+      if (!ready) {
+        log.warn('runtime.redis_authority_not_ready', { environmentId: environment.id });
+      }
+      const journalReady = await journal.ready();
+      if (!journalReady) {
+        log.warn('runtime.redis_journal_not_ready', { environmentId: environment.id });
+      }
+      const bucketsReady = await buckets.ready();
+      if (!bucketsReady) {
+        log.warn('runtime.redis_buckets_not_ready', { environmentId: environment.id });
+      }
+      const sseReady = await sseGate.ready();
+      if (!sseReady) {
+        log.warn('runtime.redis_sse_gate_not_ready', { environmentId: environment.id });
+      }
+    }
+    // Shared authority on one host (local tests): preferred env.port may already
+    // be taken by another pod — bind an ephemeral port and advertise it.
+    let listenEnv = environment;
+    if (this.sharedAuthority) {
+      const host = environment.hostname || '127.0.0.1';
+      if (!(await portFree(environment.port, host))) {
+        const port = await ephemeralPort(host);
+        listenEnv = { ...environment, port };
+        log.info('runtime.port_remapped', {
+          environmentId: environment.id,
+          preferred: environment.port,
+          port
+        });
+      }
+    }
+    const server = new MockServer(listenEnv, {
       serverMode: security?.serverMode ?? false,
       egressPolicy: security
         ? () => security.egressPolicyFor(environment.id)
@@ -228,7 +347,7 @@ export class RuntimeManager {
         ? { append: (interaction) => store.append(environment.id, interaction, fence) }
         : undefined,
       admit:
-        fence !== undefined && lease
+        !this.sharedAuthority && fence !== undefined && lease
           ? () => !holder.instance?.fenced && lease.isServing(environment.id)
           : undefined,
       redaction: {
@@ -240,7 +359,11 @@ export class RuntimeManager {
       onCassetteWarning: (w) => log.warn(`cassette.${w.code}`, w),
       runtimeBackend: this.runtimeBackend ?? undefined,
       // CV-7: the 64 MB per-environment journal cap is configurable (same caps as the backup, RB-4)
-      journalLimits: journalLimitsFromEnv()
+      journalLimits: journalLimitsFromEnv(),
+      stateAuthority: authority,
+      sharedJournal: journal,
+      sharedBucketStore: buckets,
+      sharedSseGate: sseGate
     });
     if (!this.logBuffers.has(environment.id)) {
       this.logBuffers.set(environment.id, []);
@@ -258,15 +381,25 @@ export class RuntimeManager {
       await server.start();
     } catch (err) {
       unsubscribe();
+      if (authority && 'close' in authority) {
+        await (authority as RedisRuntimeStateAuthority).close();
+      }
+      await journal?.close().catch(() => undefined);
+      await buckets?.close().catch(() => undefined);
+      await sseGate?.close().catch(() => undefined);
       throw err;
     }
     const instance: RunningInstance = {
       server,
-      environment,
+      environment: listenEnv,
       startedAt: new Date().toISOString(),
       unsubscribe,
       fence,
-      fenced: false
+      fenced: false,
+      authority,
+      journal,
+      buckets,
+      sseGate
     };
     holder.instance = instance;
     this.instances.set(environment.id, instance);
@@ -280,7 +413,7 @@ export class RuntimeManager {
   private async stopNow(environmentId: string, opts: { release?: boolean; fenced?: boolean } = {}) {
     const instance = this.instances.get(environmentId);
     if (!instance) {
-      if (opts.release !== false) await this.lease?.release(environmentId);
+      if (!this.sharedAuthority && opts.release !== false) await this.lease?.release(environmentId);
       return false;
     }
     // SS-3: MockServer.stop() flushes pending appends before closing
@@ -290,7 +423,13 @@ export class RuntimeManager {
       await instance.server.stop(opts.fenced ? { fenced: true, drainMs: 1_000 } : {});
     } finally {
       this.instances.delete(environmentId);
-      if (opts.release !== false) await this.lease?.release(environmentId);
+      if (instance.authority && 'close' in instance.authority) {
+        await (instance.authority as RedisRuntimeStateAuthority).close().catch(() => undefined);
+      }
+      await instance.journal?.close().catch(() => undefined);
+      await instance.buckets?.close().catch(() => undefined);
+      await instance.sseGate?.close().catch(() => undefined);
+      if (!this.sharedAuthority && opts.release !== false) await this.lease?.release(environmentId);
     }
     return true;
   }
@@ -304,6 +443,8 @@ export class RuntimeManager {
   isLocalOwner(environmentId: string) {
     const instance = this.instances.get(environmentId);
     if (!instance || instance.fenced) return false;
+    // Shared Redis authority: any healthy local mock may serve.
+    if (this.sharedAuthority) return true;
     return instance.fence === undefined || (this.lease?.isServing(environmentId) ?? true);
   }
 
