@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { handleCrud, parseBucket } from './crud.js';
+import { MemorySharedBucketStore, MemorySharedSseGate } from './shared-buckets.js';
 
 function req(method: string, params: Record<string, string> = {}, body?: unknown) {
   return { method, params, body } as any;
@@ -52,5 +53,29 @@ describe('crud', () => {
     const store = new Map<string, unknown>();
     const r = handleCrud(req('OPTIONS'), res(), store, 'users');
     assert.equal(r.statusCode, 405);
+  });
+});
+
+describe('MemorySharedBucketStore', () => {
+  it('mirrors handleCrud through the SharedBucketStore surface', async () => {
+    const buckets = new MemorySharedBucketStore();
+    await buckets.seed({ users: [] });
+    const created = await buckets.handle('users', { method: 'POST', body: { name: 'Ada' } });
+    assert.equal(created.statusCode, 201);
+    const id = (created.body as { id: string }).id;
+    const listed = await buckets.handle('users', { method: 'GET' });
+    assert.equal((listed.body as unknown[]).length, 1);
+    const snap = await buckets.snapshot();
+    assert.equal((snap.users as { id: string }[])[0]!.id, id);
+  });
+});
+
+describe('MemorySharedSseGate', () => {
+  it('admits up to the limit then rejects', async () => {
+    const gate = new MemorySharedSseGate();
+    assert.equal(await gate.tryAcquire(1), 'ok');
+    assert.equal(await gate.tryAcquire(1), 'limit');
+    await gate.release();
+    assert.equal(await gate.tryAcquire(1), 'ok');
   });
 });

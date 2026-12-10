@@ -275,12 +275,12 @@ describe('Q7: secret headers are verifiable by HMAC, never stored', () => {
     await server.start();
     try {
       await (await fetch(`http://127.0.0.1:${port}/me`, { headers: { authorization: SECRET } })).arrayBuffer();
-      const v = server.verify({ method: 'GET', path: '/me', headers: { authorization: SECRET }, count: 1 });
+      const v = await server.verify({ method: 'GET', path: '/me', headers: { authorization: SECRET }, count: 1 });
       assert.equal(v.ok, true);
       assert.equal(v.matches[0]!.headers.authorization, '[REDACTED]');
       assert.equal('secretHeaderHmacs' in v.matches[0]!, false);
-      assert.equal(server.verify({ path: '/me', headers: { authorization: 'Bearer other' }, count: 1 }).actualCount, 0);
-      const listed = server.listRequests().requests;
+      assert.equal((await server.verify({ path: '/me', headers: { authorization: 'Bearer other' }, count: 1 })).actualCount, 0);
+      const listed = (await server.listRequests()).requests;
       assert.equal(listed.length, 1);
       assert.equal('secretHeaderHmacs' in listed[0]!, false);
       assert.ok(!JSON.stringify(listed).includes(FAKE_BEARER));
@@ -309,14 +309,14 @@ describe('§14.1 journal through the mock server', () => {
       });
       assert.equal(r.status, 200);
       // CV-8: the entry is there by the time the response is
-      const v = server.verify({ method: 'POST', path: '/v1/orders', count: 1, body: { jsonPath: '$.amount == 50000' } });
+      const v = await server.verify({ method: 'POST', path: '/v1/orders', count: 1, body: { jsonPath: '$.amount == 50000' } });
       assert.equal(v.ok, true);
       assert.equal(v.matches[0]!.matchedBy, 'route');
       assert.equal(v.matches[0]!.matchedRouteId, env.routes[0]!.id);
       assert.equal(v.matches[0]!.headers.authorization, '[REDACTED]');
       assert.equal(v.matches[0]!.query.token, '[REDACTED]');
       await (await fetch(`http://127.0.0.1:${port}/nope`)).arrayBuffer();
-      const unmatched = server.listRequests({ unmatched: true }).requests;
+      const unmatched = (await server.listRequests({ unmatched: true })).requests;
       assert.equal(unmatched.length, 1);
       assert.equal(unmatched[0]!.path, '/nope');
       assert.equal(unmatched[0]!.status, 404);
@@ -324,13 +324,13 @@ describe('§14.1 journal through the mock server', () => {
       // replay: a cassette miss is unmatched too
       await server.apply({ ...env, trafficMode: 'replay' });
       await (await fetch(`http://127.0.0.1:${port}/not-recorded`)).arrayBuffer();
-      const misses = server.listRequests({ unmatched: true }).requests.map((e) => e.path);
+      const misses = (await server.listRequests({ unmatched: true })).requests.map((e) => e.path);
       assert.deepEqual(misses, ['/nope', '/not-recorded']);
       // V17 / CV-11: a journal reset leaves scenario state alone (and vice versa)
       await server.resetScenarios();
-      assert.equal(server.listRequests().total, 3);
+      assert.equal((await server.listRequests()).total, 3);
       await server.resetJournal();
-      assert.equal(server.listRequests().total, 0);
+      assert.equal((await server.listRequests()).total, 0);
     } finally {
       await server.stop();
     }

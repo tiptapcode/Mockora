@@ -94,6 +94,8 @@ try {
         'apps/api/test/http-postgres.test.mjs',
         'apps/api/test/http-data-entry-postgres.test.mjs',
         'apps/api/test/http-multi-instance.test.mjs',
+        'apps/api/test/http-redis-authority.test.mjs',
+        'apps/api/test/http-redis-crud-sse.test.mjs',
         'apps/api/test/http-tokens-postgres.test.mjs',
         'apps/api/test/http-sharing-postgres.test.mjs'
       ],

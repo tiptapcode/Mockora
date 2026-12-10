@@ -137,7 +137,7 @@ describe('record/replay coverage (CM-3, ID-2, ID-6, RR-NO-ENV-HDR)', () => {
     before(async () => {
       replayer = new MockServer(base(REPLAY, { trafficMode: 'replay' }));
       await replayer.start();
-      replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
+      await replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
     });
     after(async () => {
       await replayer.stop().catch(() => undefined);
@@ -150,7 +150,7 @@ describe('record/replay coverage (CM-3, ID-2, ID-6, RR-NO-ENV-HDR)', () => {
     });
 
     it('RR-NO-ENV-HDR: cassette REPLAY gets no environment headers or webhooks', async () => {
-      replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
+      await replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
       const r = await fetch(`http://127.0.0.1:${REPLAY}/pay`);
       assert.equal(r.headers.get('x-mockora-cassette'), 'hit');
       assert.equal(r.headers.get('x-env-header'), null);
@@ -164,7 +164,7 @@ describe('record/replay coverage (CM-3, ID-2, ID-6, RR-NO-ENV-HDR)', () => {
     });
 
     it('ID-6: the idempotency cache survives a settings hot-swap but not a restart (new epoch)', async () => {
-      replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
+      await replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
       const h = { 'idempotency-key': 'id6' };
       let r = await fetch(`http://127.0.0.1:${REPLAY}/pay`, { headers: h });
       assert.equal(r.status, 200);
@@ -182,7 +182,7 @@ describe('record/replay coverage (CM-3, ID-2, ID-6, RR-NO-ENV-HDR)', () => {
       await replayer.stop();
       replayer = new MockServer(base(RESTARTED, { trafficMode: 'replay' }));
       await replayer.start();
-      replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
+      await replayer.setCassette({ version: 1, interactions: recorded.filter((i) => i.request.path === '/pay') });
       r = await fetch(`http://127.0.0.1:${RESTARTED}/pay`, { headers: h });
       assert.notEqual(r.headers.get('x-mockora-session'), epoch);
       assert.equal(r.headers.get('x-idempotent-replay'), null, 'no cache after a restart');

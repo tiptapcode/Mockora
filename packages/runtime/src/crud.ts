@@ -1,6 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 
 export type BucketStore = Map<string, unknown>;
+
+export type CrudRequest = {
+  method: string;
+  id?: string;
+  body?: unknown;
+};
+
+export type CrudResult = { statusCode: number; body: unknown };
 
 function asArray(value: unknown): any[] {
   if (Array.isArray(value)) return value;
@@ -16,15 +25,14 @@ export function parseBucket(raw: string): unknown {
   }
 }
 
-export function handleCrud(
-  req: Request,
-  res: Response,
-  store: BucketStore,
-  bucketId: string
-): { statusCode: number; body: unknown } {
+/**
+ * Pure CRUD against a BucketStore. Shared by the Express wrapper and the
+ * SharedBucketStore implementations (memory + Redis Lua mirror).
+ */
+export function applyCrud(store: BucketStore, bucketId: string, req: CrudRequest): CrudResult {
   const current = store.get(bucketId) ?? [];
   const items = asArray(current);
-  const idParam = req.params.id;
+  const idParam = req.id;
 
   if (req.method === 'GET' && !idParam) {
     return { statusCode: 200, body: items };
@@ -39,8 +47,8 @@ export function handleCrud(
   if (req.method === 'POST') {
     const body =
       typeof req.body === 'object' && req.body
-        ? { id: crypto.randomUUID(), ...(req.body as object) }
-        : { id: crypto.randomUUID(), value: req.body };
+        ? { id: randomUUID(), ...(req.body as object) }
+        : { id: randomUUID(), value: req.body };
     items.push(body);
     store.set(bucketId, items);
     return { statusCode: 201, body };
@@ -69,4 +77,22 @@ export function handleCrud(
   }
 
   return { statusCode: 405, body: { error: 'Method not allowed' } };
+}
+
+function paramId(value: string | string[] | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export function handleCrud(
+  req: Request,
+  _res: Response,
+  store: BucketStore,
+  bucketId: string
+): CrudResult {
+  return applyCrud(store, bucketId, {
+    method: req.method,
+    id: paramId(req.params.id),
+    body: req.body
+  });
 }

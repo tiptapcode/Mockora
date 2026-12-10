@@ -90,8 +90,10 @@ web:
 
 api:
   enabled: true
-  # Gateway /m/:envId + Redis runtime registry allow replicas > 1.
-  # Prefer clients hitting the gateway path rather than per-env host ports.
+  # Gateway /m/:envId + Redis atomic authority allow replicas > 1 with global
+  # sequence/cassette correctness. Prefer clients hitting the gateway path.
+  # Set redisAuthority: false to roll back to exclusive per-env leases.
+  redisAuthority: true
   replicaCount: 2
   service:
     type: ClusterIP

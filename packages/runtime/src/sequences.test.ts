@@ -97,7 +97,7 @@ describe('§14.2 sequential responses and scenarios', () => {
     });
     await withServer(env(port, [route]), async (s) => {
       assert.deepEqual(await calls(port, '/pay', 4), ['pending-1', 'pending-2', 'settled', 'settled-again']);
-      assert.equal(s.scenarioView().scenarios['order-123'], 'settled');
+      assert.equal((await s.scenarioView()).scenarios['order-123'], 'settled');
       await s.resetScenarios('order-123');
       assert.deepEqual(await calls(port, '/pay', 1), ['pending-1']);
     });
@@ -186,7 +186,7 @@ describe('§14.2 sequential responses and scenarios', () => {
     await withServer(env(port, [seqRoute({})]), async (s) => {
       await calls(port, '/s', 2);
       await s.resetScenarios();
-      assert.equal(s.listRequests().total, 2);
+      assert.equal((await s.listRequests()).total, 2);
       assert.deepEqual(await calls(port, '/s', 1), ['1']);
     });
   });
@@ -228,7 +228,7 @@ describe('§14.2 sequential responses and scenarios', () => {
       assert.deepEqual(await calls(port, '/u', 2), ['u1', 'u2']);
       assert.deepEqual(await calls(port, '/s', 1), ['2'], 'route sequence untouched by cassette traffic');
       // SS-2: a cassette session reset resets the sequence too (SQ-5)
-      s.resetCassetteSession();
+      await s.resetCassetteSession();
       assert.deepEqual(await calls(port, '/s', 1), ['1']);
     } finally {
       await s.stop();

@@ -89,15 +89,15 @@ describe('§14.5 runtime state backup (desktop files)', () => {
     await crash(s1);
     const p2 = await nextPort();
     await run({ ...e, port: p2 }, backend, async (s2) => {
-      assert.throws(() => s2.verify({ path: '/v1/orders', count: { exactly: 2 } }), JournalEpochChangedError); // B1
-      assert.throws(() => s2.verify({ path: '/v1/orders', count: { atMost: 5 } }), JournalEpochChangedError);
+      await assert.rejects(() => s2.verify({ path: '/v1/orders', count: { exactly: 2 } }), JournalEpochChangedError); // B1
+      await assert.rejects(() => s2.verify({ path: '/v1/orders', count: { atMost: 5 } }), JournalEpochChangedError);
       // B3: atMost (and exactly) across a restart stay 409 even with allowRestored
-      assert.throws(() => s2.verify({ path: '/v1/orders', count: { atMost: 5 }, allowRestored: true }), JournalEpochChangedError);
-      assert.throws(() => s2.verify({ path: '/v1/orders', count: { exactly: 1 }, allowRestored: true }), JournalEpochChangedError);
-      const b2 = s2.verify({ path: '/v1/orders', count: { atLeast: 1 }, allowRestored: true });
+      await assert.rejects(() => s2.verify({ path: '/v1/orders', count: { atMost: 5 }, allowRestored: true }), JournalEpochChangedError);
+      await assert.rejects(() => s2.verify({ path: '/v1/orders', count: { exactly: 1 }, allowRestored: true }), JournalEpochChangedError);
+      const b2 = await s2.verify({ path: '/v1/orders', count: { atLeast: 1 }, allowRestored: true });
       assert.equal(b2.ok, true);
       assert.equal(b2.source, 'restored');
-      const listed = s2.listRequests().requests;
+      const listed = (await s2.listRequests()).requests;
       assert.equal(listed.length, 1, 'only the flushed entry came back');
       assert.equal(listed[0]!.restored, true);
       assert.equal(listed[0]!.epoch, s1.journalEpoch, 'B12: original epoch');
@@ -150,7 +150,7 @@ describe('§14.5 runtime state backup (desktop files)', () => {
       backend,
       async (s) => {
         assert.equal(await placeOrder(p2), '1');
-        assert.equal(s.listRequests().requests.filter((x) => x.restored).length, 0);
+        assert.equal((await s.listRequests()).requests.filter((x) => x.restored).length, 0);
       },
       { onWarning: (code, msg) => warnings.push(`${code}:${msg}`) }
     );
@@ -173,7 +173,7 @@ describe('§14.5 runtime state backup (desktop files)', () => {
     await crash(s1);
     const p2 = await nextPort();
     await run({ ...e, port: p2 }, backend, async (s2) => {
-      assert.equal(s2.listRequests().total, 0);
+      assert.equal((await s2.listRequests()).total, 0);
       assert.equal(await placeOrder(p2), '1', 'sequence state was cleared too');
     });
   });
@@ -218,7 +218,7 @@ describe('§14.5 runtime state backup (desktop files)', () => {
         await s.flushBackup();
         const lines = (await readFile(path.join(dir, 'runtime', e.id, 'requests.jsonl'), 'utf8')).split('\n').filter(Boolean);
         assert.ok(lines.length <= 30, `jsonl has ${lines.length} lines (cap 20, compaction at 1.5x)`);
-        assert.equal(s.listRequests().total, 20);
+        assert.equal((await s.listRequests()).total, 20);
       },
       { journalLimits: { maxEntries: 20 } }
     );
@@ -252,7 +252,7 @@ describe('§14.5 runtime state backup (desktop files)', () => {
       failing,
       async (s) => {
         assert.equal(await placeOrder(e.port), '1');
-        assert.equal(s.verify({ path: '/v1/orders', count: 1 }).ok, true);
+        assert.equal((await s.verify({ path: '/v1/orders', count: 1 })).ok, true);
         await s.flushBackup();
       },
       { onWarning: (code) => warnings.push(code) }

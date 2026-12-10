@@ -6,6 +6,7 @@ Guides for running and extending Mockora. Start from the [root README](../README
 | --- | --- |
 | [Response body format](./response-body-format.md) | Body format picker, Beautify, Preview, Content-Type offer, `bodyFormat` field |
 | [Record / replay](./record-replay.md) | Record real upstream traffic into a cassette and replay it offline; sessions, limits, multi-instance ownership |
+| [Redis atomic authority](./redis-authority.md) | Multipod `/m` serving with global sequence/cassette order; fail-closed Redis; Helm HA notes |
 | [Forward + mutate](./forward-mutate.md) | Sit Mockora between client and a real target; forward requests and mutate responses |
 | [Auth & SSO](./auth-and-sso.md) | API keys, OIDC SSO, roles |
 | [Organizations and workspaces](./organizations-and-workspaces.md) | Home recents, All workspaces page, org switcher, paged list API |

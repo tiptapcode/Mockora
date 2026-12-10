@@ -45,7 +45,8 @@ and a description, and code reads values through its typed helpers.
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | url | — | Postgres connection URL. Unset = file storage in MOCKORA_DATA_DIR. (**secret**) |
-| `REDIS_URL` | url | — | Redis URL (cache bus, leases, shared rate limits). Server mode only. (**secret**) |
+| `REDIS_URL` | url | — | Redis URL (cache bus, leases, shared rate limits, optional atomic authority). Server mode only. (**secret**) |
+| `MOCKORA_REDIS_AUTHORITY` | bool | off | When on (with `REDIS_URL`), Redis Lua is the atomic sequence/scenario/cassette authority so any healthy API pod can serve the same env. Off keeps exclusive lease ownership. See [redis-authority.md](./redis-authority.md). |
 | `MOCKORA_REDIS_CHANNEL` | string | `mockora:cache` | Redis pub/sub channel for cache invalidation. |
 | `MOCKORA_DATA_DIR` | string | — | Data directory for file storage, audit and runtime backups. Defaults to ./data. |
 | `PG_POOL_MAX` | int | `20` | Postgres pool size. |

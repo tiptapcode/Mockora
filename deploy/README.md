@@ -70,7 +70,10 @@ Compose and Helm ship Postgres + Redis by default. Without `DATABASE_URL`, the A
 
 ## Notes
 
-- Keep **API replicas = 1** while mock servers bind local ports inside the API pod. Redis sync is ready for multi-pod *control* cache coherence; mock listeners still need sticky routing or an external gateway before scaling API replicas.
+- With **`MOCKORA_REDIS_AUTHORITY=1`** (Helm `api.redisAuthority`, default on), any healthy API pod can serve `/m/<envId>/...` for the same environment. Sequence, scenario, and cassette session transitions go through Redis Lua (fail-closed on Redis outage → `503` + `Retry-After`). Prefer the gateway path; do not rely on sticky routing for correctness.
+- **HA Redis is required** for multipod authority in production. The chart’s bundled Redis is a single replica — set `redis.enabled=false` + `externalRedisUrl` to a managed Sentinel/Cluster endpoint.
+- **Scaling limits:** many environments scale horizontally with API replicas. One ultra-hot environment still serialises on its Redis key; mitigate with admission shedding (`503`), metrics (`redis_authority_rtt_ms`, `redis_authority_shed_count`), vertical Redis, or splitting the env — not infinite horizontal scale of a single sequence.
+- Set `api.redisAuthority: false` to roll back to exclusive per-env Redis leases (one owner pod + cross-pod proxy).
 - `MOCKORA_PUBLIC_HOST` / Helm `publicHost` must be reachable by clients for started mocks.
 - Control-plane state lives in PostgreSQL; `/data` remains a local-dev / file-mode fallback.
 - Set `postgresql.enabled=false` + `externalDatabaseUrl`, and/or `redis.enabled=false` + `externalRedisUrl`, to use managed services.
