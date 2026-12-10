@@ -120,6 +120,7 @@ import {
 import type { ScopeLookup, ShareScope } from './auth/scope.js';
 import { studioBus } from './events/studio-bus.js';
 import {
+  attachGatewayUpgrade,
   mountGatewayAdminRoutes,
   mountMockGateway
 } from './gateway/mock-gateway.js';
@@ -306,8 +307,11 @@ async function main() {
     if (msg.type !== 'stop' || msg.from === registry.podId) return;
     void runtime
       .stop(msg.environmentId)
-      .then((stopped) => {
-        registry.forgetLocal(msg.environmentId);
+      .catch(() => false)
+      .then(async (stopped) => {
+        // Drop this pod's membership too, in case a warm-start registered
+        // again after the stopper cleared the member set.
+        await registry.leave(msg.environmentId).catch(() => undefined);
         const env = store.get(msg.environmentId);
         if (stopped && env) {
           studioBus.publish({ type: 'runtime.status', statuses: [runtime.status(env.id, env)] });
@@ -1948,16 +1952,17 @@ async function main() {
       const scoped = scopedEnv(req, res);
       if (!scoped) return;
       const id = scoped.id;
-      // A2: no longer desired anywhere, then stop it wherever it runs
-      await registry.unregister(id).catch(() => undefined);
-      let ok = await runtime.stop(id);
-      if (!ok && lease.enabled) {
-        const holder = await lease.holder(id).catch(() => null);
-        if (holder) {
-          await registry.publishControl({ type: 'stop', environmentId: id, from: registry.podId });
-          ok = true;
-        }
+      // A2: no longer desired anywhere, then stop it wherever it runs.
+      // unregister tells every other pod to stop and drops their registrations.
+      let broadcast = false;
+      try {
+        await registry.unregister(id);
+        broadcast = registry.shared;
+      } catch {
+        /* Redis blip: still stop the local mock */
       }
+      const local = await runtime.stop(id);
+      const ok = local || broadcast;
       const env = store.get(id);
       const status = env ? runtime.status(env.id, env) : null;
       res.json({ stopped: ok, status });
@@ -2484,6 +2489,8 @@ async function main() {
     ? app.listen(PORT, bindHost, onListen)
     : app.listen(PORT, onListen);
   configureServerTimeouts(server);
+  // WebSocket handshakes never reach Express; they arrive on the HTTP upgrade event.
+  attachGatewayUpgrade(server, { store, runtime, registry, lease });
 }
 
 main().catch((error) => {

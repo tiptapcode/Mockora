@@ -60,6 +60,9 @@ export class RuntimeRegistry {
       this.sub.on('message', (_ch, raw) => {
         try {
           const msg = JSON.parse(raw) as RuntimeControl;
+          // The stopper already deleted every Redis member. Drop our mirror
+          // immediately so a later resolve does not invent this pod back.
+          if (msg.type === 'stop' && msg.from !== this.podId) this.local.delete(msg.environmentId);
           for (const h of this.controlHandlers) h(msg);
         } catch {
           /* ignore malformed control messages */
@@ -118,21 +121,25 @@ export class RuntimeRegistry {
     return entry;
   }
 
-  /** Explicit stop / delete: nobody should run it any more. */
+  /**
+   * Explicit stop / delete: nobody should run it any more.
+   * Multipod mode drops every member, not only this pod, so a crashed peer
+   * cannot keep the gateway on a failover response after Stop.
+   */
   async unregister(environmentId: string) {
     this.local.delete(environmentId);
-    if (this.redis) {
-      if (this.multiMember) {
-        await this.redis
-          .multi()
-          .hdel(MEMBERS(environmentId), this.podId)
-          .del(KEY(environmentId))
-          .srem(DESIRED, environmentId)
-          .exec();
-      } else {
-        await this.redis.multi().del(KEY(environmentId)).srem(DESIRED, environmentId).exec();
-      }
+    if (!this.redis) return;
+    if (this.multiMember) {
+      await this.redis
+        .multi()
+        .del(MEMBERS(environmentId))
+        .del(KEY(environmentId))
+        .srem(DESIRED, environmentId)
+        .exec();
+    } else {
+      await this.redis.multi().del(KEY(environmentId)).srem(DESIRED, environmentId).exec();
     }
+    await this.publishControl({ type: 'stop', environmentId, from: this.podId });
   }
 
   /** Leave membership without clearing desired (pod stop / drain). */
