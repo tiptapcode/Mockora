@@ -93,6 +93,17 @@ type RedisJournalOptions = {
   commandTimeoutMs?: number;
 };
 
+/** One buffer, so a request body is never used as both a string and an array. */
+function captureBody(body: unknown): Buffer {
+  if (typeof body === 'string') return Buffer.from(body);
+  if (Array.isArray(body)) {
+    const first = body.find((part) => typeof part === 'string');
+    return Buffer.from(typeof first === 'string' ? first : '');
+  }
+  if (body instanceof Uint8Array) return Buffer.from(body);
+  return Buffer.alloc(0);
+}
+
 function isUtf8(buf: Buffer) {
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(buf);
@@ -244,7 +255,7 @@ export class RedisSharedJournal implements SharedJournal {
   }
 
   private buildEntry(capture: JournalCapture, seq: number, epoch: string, now: number): JournalEntry {
-    const raw = capture.body ?? Buffer.alloc(0);
+    const raw = captureBody(capture.body);
     const cap = this.limits.maxBodyBytes;
     const truncated = raw.length > cap;
     const kept = truncated ? raw.subarray(0, cap) : raw;
