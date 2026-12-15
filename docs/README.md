@@ -1,4 +1,4 @@
-# Documentation
+<h1 align="center">Documentation</h1>
 
 Guides for running and extending Mockora. Start from the [root README](../README.md), or jump in:
 
