@@ -19,12 +19,12 @@ Built with a Next.js web UI and an Express mock runtime:
 - Desktop: a standalone Electron application with local file-based storage.
 - Self-hosted: a multi-tenant web server. PostgreSQL holds the control plane. Redis is optional; it is used for the cache bus and the `/m` registry when you run more than one API instance.
 
-<h2 align="center">Requirements</h2>
+## Requirements
 
 - **Node.js 20 or later, below 24** (CI and releases use **22**; `engines` in `package.json` is `>=20 <24`)
 - npm 10+ (ships with Node 20+)
 
-<h2 align="center">Build process</h2>
+## Build process
 
 This is an npm workspaces monorepo. Shared libraries compile to `packages/*/dist` and must exist before the API, CLI or MCP server can import them.
 
@@ -35,7 +35,7 @@ This is an npm workspaces monorepo. Shared libraries compile to `packages/*/dist
 
 `npm run dev` and `npm run dev:desktop` run `build:packages` for you. Re-run `build:packages` yourself after changing code under `packages/`, or after a fresh `npm install` if you prefer an explicit step.
 
-<h2 align="center">Quick start</h2>
+## Quick start
 
 ```bash
 npm install
@@ -52,7 +52,7 @@ npm run dev:desktop    # file storage + Electron window
 | http://127.0.0.1:4000 | Control API |
 | http://127.0.0.1:4010 | Demo mock (after you Start an environment) |
 
-<h2 align="center">IDE plugins & MCP</h2>
+## IDE plugins & MCP
 
 Mockora plugins connect your IDE to the `@mockora/mcp` server so agents can manage mocks, routes, logs and record/replay:
 
@@ -61,7 +61,7 @@ Mockora plugins connect your IDE to the `@mockora/mcp` server so agents can mana
 
 From a checkout, run `npm run build:packages` and point the MCP client at `packages/mcp/dist/index.js`. Configuration, tools and scopes are in [`packages/mcp/README.md`](packages/mcp/README.md). `npm test` includes the MCP package tests.
 
-<h2 align="center">Run options</h2>
+## Run options
 
 | Script | Starts | When to use |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ From a checkout, run `npm run build:packages` and point the MCP client at `packa
 
 **Desktop vs web (no Electron):** use `dev` for browser-only; use `dev:desktop` when you want the Electron window. Packaging for installers is separate (`npm run package:desktop:linux`, or the per-platform scripts on `@mockora/desktop` / release tags) — see Desktop below.
 
-<h2 align="center">Docs</h2>
+## Docs
 
 Guides live under [`docs/`](docs/README.md). The ones most people start with:
 
@@ -118,9 +118,9 @@ sequenceDiagram
 
 [Forward + mutate guide](docs/forward-mutate.md)
 
-<h2 align="center">Features</h2>
+## Features
 
-<h3 align="center">Core mocking</h3>
+### Core mocking
 - Environments, folders, routes, start/stop
 - Multiple responses per route + **visual rule builder**
 - Headers, CORS, latency (env + response)
@@ -134,7 +134,7 @@ sequenceDiagram
 - TLS/HTTPS settings (cert/key paths)
 - Env **proxy** for unmatched routes
 
-<h3 align="center">Studio UX</h3>
+### Studio UX
 - Monaco editor for bodies/scripts
 - Response **body format** (JSON, XML, HTML, YAML, JavaScript, Raw) with Beautify, inline validation and a sandboxed Preview ([guide](docs/response-body-format.md))
 - Split logs: list + detail, filters, upstream diff
@@ -144,18 +144,18 @@ sequenceDiagram
 - Searchable **org switcher** and an **All workspaces** page (search, org filter, sort, paging) — [guide](docs/organizations-and-workspaces.md)
 - **Invitations and environment sharing** in server mode — [guide](docs/sharing-and-invites.md)
 
-<h3 align="center">Advanced</h3>
+### Advanced
 - Sandboxed `handler(event, context)` scripts (vm + hard timeout)
 - Per-route **forward to origin + mutate** (timeouts, status overrides, and similar) — [docs](docs/forward-mutate.md)
 
-<h3 align="center">Interop</h3>
+### Interop
 - OpenAPI import (YAML/JSON)
 - OpenAPI + environment JSON export
 - CLI: `mockora start env.json [--port 4010]`
 - Dockerfile for API/runtime
 - [Cursor plugin](https://github.com/tiptapcode/Mockora-cursor-plugin), [Claude Code plugin](https://github.com/tiptapcode/Mockora-claude-plugin), and [MCP server](packages/mcp/README.md)
 
-<h2 align="center">Auth, gateway, realtime</h2>
+## Auth, gateway, realtime
 
 See [`docs/auth-and-sso.md`](docs/auth-and-sso.md) for the full setup. Short version:
 
@@ -167,21 +167,21 @@ See [`docs/auth-and-sso.md`](docs/auth-and-sso.md) for the full setup. Short ver
 
 Every API setting, including rate limits, is listed in [`docs/configuration.md`](docs/configuration.md).
 
-<h2 align="center">Runtime modes</h2>
+## Runtime modes
 
 | Mode | How | Storage |
 | --- | --- | --- |
 | **Desktop** (`MOCKORA_MODE=desktop`) | Electron local app | JSON under userData — **no Postgres / Redis** |
 | **Server / web** | Compose, Helm, or `npm run dev` with `DATABASE_URL` | PostgreSQL control plane + memory cache (+ optional Redis) |
 
-<h2 align="center">Architecture (multi-tenant server)</h2>
+## Architecture (multi-tenant server)
 
 | Layer | Responsibility | Storage |
 | --- | --- | --- |
 | **Control plane** | Studio + Admin API: create/edit orgs, workspaces, mock environments | PostgreSQL |
 | **Data plane** | Serve mock HTTP; keep active routes in memory for fast lookups | In-memory cache (+ optional Redis pub/sub) |
 
-<h2 align="center">Desktop packaging & releases</h2>
+## Desktop packaging & releases
 
 Dev day-to-day: `npm run dev:desktop` (see **Run options**). For Linux installers:
 
@@ -202,7 +202,7 @@ Release pipelines (GitHub Actions):
 
 Details, signing and Snap notes: [`docs/RELEASE.md`](docs/RELEASE.md).
 
-<h2 align="center">Monorepo</h2>
+## Monorepo
 
 ```
 apps/web            Next.js studio
@@ -214,14 +214,14 @@ packages/cli        Headless runner
 packages/mcp        MCP server for Cursor, Claude Code and other agents
 ```
 
-<h2 align="center">CLI</h2>
+## CLI
 
 ```bash
 npm run build:packages
 node packages/cli/dist/cli.js start path/to/environment.json --port 4010
 ```
 
-<h2 align="center">Production: Docker Compose</h2>
+## Production: Docker Compose
 
 ```bash
 cp .env.example .env   # set POSTGRES_PASSWORD and MOCKORA_COMPOSE_DATABASE_URL (required)
@@ -236,7 +236,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 See `deploy/README.md` for details.
 
-<h2 align="center">Production: Helm</h2>
+## Production: Helm
 
 ```bash
 docker build -f Dockerfile.api -t mockora-api:0.1.0 .
@@ -252,6 +252,6 @@ helm upgrade --install mockora ./deploy/helm/mockora \
 
 Chart path: `deploy/helm/mockora` (values + `values-production.yaml`).
 
-<h2 align="center">License</h2>
+## License
 
 [MIT](LICENSE)
