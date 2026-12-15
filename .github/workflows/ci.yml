@@ -19,6 +19,9 @@ jobs:
     name: Unit + integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,11 +30,23 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:packages
-      - name: Run npm test
-        run: npm test
+      - name: Run npm test with coverage
+        run: npx --yes c8 --reporter=lcov --reporter=text-summary npm test
         env:
           # MCP live smoke (real API + stdio bundle) must run, never skip
           MOCKORA_REQUIRE_LIVE: "1"
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        if: always()
+        with:
+          use_oidc: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: tiptapcode/Mockora
+          files: ./coverage/lcov.info
+          flags: unit
+          name: unit
+          fail_ci_if_error: true
+          verbose: true
 
   integration:
     # N-3: the Postgres / Redis suites (fencing, lease, X28, X41, EN-41,

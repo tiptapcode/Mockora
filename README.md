@@ -2,6 +2,14 @@
   <img src="docs/assets/mockora-hero.png" alt="Mockora — mock APIs with rules, templating, CRUD, scripts, and forward+mutate" width="720" />
 </p>
 
+<div align="center">
+
+[![Node.js 22](https://img.shields.io/badge/node-22-green.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-black.svg?logo=next.js&logoColor=white)](https://nextjs.org/)
+[![codecov](https://codecov.io/gh/tiptapcode/Mockora/graph/badge.svg?token=pB7X1WGrKh)](https://codecov.io/gh/tiptapcode/Mockora)
+
+</div>
+
 # Mockora
 
 Mockora is an API mocking studio for desktop (Electron, file storage) and self-hosted server (PostgreSQL, optional Redis). Create rules, template responses, simulate stateful CRUD, run sandboxed `handler(event, context)` scripts, and forward requests then mutate the response the client sees.
