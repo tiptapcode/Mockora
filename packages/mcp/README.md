@@ -1,10 +1,10 @@
-# @mockora/mcp
+<h1 align="center">@mockora/mcp</h1>
 
 MCP server (stdio) for [Mockora](https://github.com/tiptapcode/Mockora): lets AI agents
 build mock environments, record and replay traffic, read logs and verify calls through
 the Mockora API. Used by the Mockora Cursor plugin.
 
-## Run
+<h2 align="center">Run</h2>
 
 ```bash
 npx -y @mockora/mcp@^1
@@ -45,7 +45,7 @@ npm ci && npm run build:packages
 # then point Cursor at: "command": "node", "args": ["<repo>/packages/mcp/dist/index.js"]
 ```
 
-## Configuration
+<h2 align="center">Configuration</h2>
 
 | Variable | Default | Notes |
 |----------|---------|-------|
@@ -63,7 +63,7 @@ Server: export `MOCKORA_API_URL` (https) and `MOCKORA_TOKEN` where Cursor runs. 
 `MOCKORA_TOKEN`, a value still reading `${env:MOCKORA_TOKEN}`, or a legacy `mkr_` API key is
 reported as a configuration error on every tool call, before anything is sent to the API.
 
-## Tools and scopes
+<h2 align="center">Tools and scopes</h2>
 
 | Scope | Tools |
 |-------|-------|
@@ -81,7 +81,7 @@ kill the old token while nobody could read the new one, breaking CI until a Stud
 Resources: `mockora://environments/{id}`, `mockora://environments/{id}/openapi`.
 Prompts: `mock-this-api`, `record-then-replay`, `debug-unmatched-request`.
 
-## Safety
+<h2 align="center">Safety</h2>
 
 - Writes send `If-Match` with `expectedVersion`; stale versions fail with `version_conflict`.
 - Arguments are checked strictly: wrong types or unknown keys return `validation_failed` (§7 shape).
@@ -96,6 +96,6 @@ Prompts: `mock-this-api`, `record-then-replay`, `debug-unmatched-request`.
 - Errors use one shape: `{ "error": { "code", "message", "details" } }`.
 - The API audits every token write and rate-limits token writes, `verify_calls` and `list_unmatched_requests` (`rate_limited`, `Retry-After`).
 
-## License
+<h2 align="center">License</h2>
 
 [MIT](./LICENSE)

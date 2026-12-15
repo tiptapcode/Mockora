@@ -1,6 +1,6 @@
-# Mockora production deployment
+<h1 align="center">Mockora production deployment</h1>
 
-## Docker Compose
+<h2 align="center">Docker Compose</h2>
 
 ```bash
 cp .env.example .env
@@ -20,9 +20,9 @@ Stop:
 docker compose down
 ```
 
-## Helm
+<h2 align="center">Helm</h2>
 
-### 1. Build & push images
+<h3 align="center">1. Build & push images</h3>
 
 ```bash
 export REGISTRY=ghcr.io/tiptapcode
@@ -34,7 +34,7 @@ docker push $REGISTRY/mockora-api:$TAG
 docker push $REGISTRY/mockora-web:$TAG
 ```
 
-### 2. Install chart
+<h3 align="center">2. Install chart</h3>
 
 ```bash
 # Supply Postgres password at install time (not stored in values files),
@@ -50,7 +50,7 @@ helm upgrade --install mockora ./deploy/helm/mockora \
   -f ./deploy/helm/mockora/values-production.yaml
 ```
 
-### 3. Access
+<h3 align="center">3. Access</h3>
 
 - UI via Ingress host (`ingress.hosts`)
 - Mock ports via `mockLoadBalancer` Service (or port-forward / NodePort)
@@ -59,7 +59,7 @@ helm upgrade --install mockora ./deploy/helm/mockora \
 kubectl -n mockora port-forward svc/mockora-web 3000:3000
 ```
 
-## Architecture
+<h2 align="center">Architecture</h2>
 
 | Layer | Responsibility | Storage |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ kubectl -n mockora port-forward svc/mockora-web 3000:3000
 
 Compose and Helm ship Postgres + Redis by default. Without `DATABASE_URL`, the API falls back to JSON files under `/data`.
 
-## Notes
+<h2 align="center">Notes</h2>
 
 - With **`MOCKORA_REDIS_AUTHORITY=1`** (Helm `api.redisAuthority`, default on), any healthy API pod can serve `/m/<envId>/...` for the same environment. Sequence, scenario, and cassette session transitions go through Redis Lua (fail-closed on Redis outage → `503` + `Retry-After`). Prefer the gateway path; do not rely on sticky routing for correctness.
 - **HA Redis is required** for multipod authority in production. The chart’s bundled Redis is a single replica — set `redis.enabled=false` + `externalRedisUrl` to a managed Sentinel/Cluster endpoint.
