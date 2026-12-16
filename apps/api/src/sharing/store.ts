@@ -132,7 +132,7 @@ export class SharingStore {
       const pool = getPool();
       await pool.query(
         `UPDATE invitations SET revoked_at = NOW()
-          WHERE resource_type = $1 AND resource_id = $2 AND email = $3
+          WHERE resource_type = $1 AND resource_id = $2 AND lower(email) = lower($3)
             AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at <= NOW()`,
         [input.resourceType, input.resourceId, input.email]
       );
@@ -146,7 +146,7 @@ export class SharingStore {
       );
       if (ins.rowCount) return { row: rowToInvitation(ins.rows[0]), created: true };
       const cur = await pool.query(
-        `SELECT * FROM invitations WHERE resource_type = $1 AND resource_id = $2 AND email = $3
+        `SELECT * FROM invitations WHERE resource_type = $1 AND resource_id = $2 AND lower(email) = lower($3)
             AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`,
         [input.resourceType, input.resourceId, input.email]
       );
@@ -340,7 +340,9 @@ export class SharingStore {
   /** U10: every share, for Settings → Members & invites (admins). */
   async allMembers(): Promise<ResourceMember[]> {
     if (databaseEnabled()) {
-      const res = await getPool().query(`SELECT * FROM resource_members ORDER BY created_at`);
+      const res = await getPool().query(
+        `SELECT * FROM resource_members ORDER BY created_at ASC LIMIT 500`
+      );
       return res.rows.map(rowToMember);
     }
     return this.data.members.map((m) => ({ ...m }));
@@ -395,6 +397,85 @@ export class SharingStore {
   }
 
   /**
+   * Organization delete: drop memberships and revoke open invitations for the org.
+   * Postgres also cascades via organization_id FKs; this covers file mode and
+   * rows that only stored the id on the resource.
+   */
+  async removeOrganization(organizationId: string): Promise<{ members: number; invitations: number }> {
+    if (databaseEnabled()) {
+      const pool = getPool();
+      const m = await pool.query(`DELETE FROM resource_members WHERE organization_id = $1::uuid`, [
+        organizationId
+      ]);
+      const i = await pool.query(
+        `UPDATE invitations SET revoked_at = NOW()
+          WHERE accepted_at IS NULL AND revoked_at IS NULL AND organization_id = $1::uuid`,
+        [organizationId]
+      );
+      return { members: m.rowCount ?? 0, invitations: i.rowCount ?? 0 };
+    }
+    const before = this.data.members.length;
+    this.data.members = this.data.members.filter((m) => m.organizationId !== organizationId);
+    let invitations = 0;
+    const now = new Date().toISOString();
+    for (const inv of this.data.invitations) {
+      if (isOpen(inv) && inv.organizationId === organizationId) {
+        inv.revokedAt = now;
+        invitations++;
+      }
+    }
+    const members = before - this.data.members.length;
+    if (members || invitations) await this.persist();
+    return { members, invitations };
+  }
+
+  /**
+   * Workspace delete: drop memberships and revoke open invitations for the
+   * workspace itself (environment rows go through removeResources / FK cascade).
+   */
+  async removeWorkspace(workspaceId: string): Promise<{ members: number; invitations: number }> {
+    if (databaseEnabled()) {
+      const pool = getPool();
+      const m = await pool.query(
+        `DELETE FROM resource_members
+          WHERE (resource_type = 'workspace' AND resource_id = $1)
+             OR workspace_id = $1::uuid`,
+        [workspaceId]
+      );
+      const i = await pool.query(
+        `UPDATE invitations SET revoked_at = NOW()
+          WHERE accepted_at IS NULL AND revoked_at IS NULL
+            AND ((resource_type = 'workspace' AND resource_id = $1) OR workspace_id = $1::uuid)`,
+        [workspaceId]
+      );
+      return { members: m.rowCount ?? 0, invitations: i.rowCount ?? 0 };
+    }
+    const before = this.data.members.length;
+    this.data.members = this.data.members.filter(
+      (m) =>
+        !(
+          (m.resourceType === 'workspace' && m.resourceId === workspaceId) ||
+          m.workspaceId === workspaceId
+        )
+    );
+    let invitations = 0;
+    const now = new Date().toISOString();
+    for (const inv of this.data.invitations) {
+      if (
+        isOpen(inv) &&
+        ((inv.resourceType === 'workspace' && inv.resourceId === workspaceId) ||
+          inv.workspaceId === workspaceId)
+      ) {
+        inv.revokedAt = now;
+        invitations++;
+      }
+    }
+    const members = before - this.data.members.length;
+    if (members || invitations) await this.persist();
+    return { members, invitations };
+  }
+
+  /**
    * Decision 7: a deleted environment (with all its folders) or deleted
    * folders lose their memberships, and their open invitations are revoked.
    */
@@ -404,8 +485,8 @@ export class SharingStore {
       const pool = getPool();
       const where =
         folderIds === 'all'
-          ? `((resource_type = 'environment' AND resource_id = $1) OR (resource_type = 'folder' AND environment_id = $1))`
-          : `(resource_type = 'folder' AND environment_id = $1 AND resource_id = ANY($2::text[]))`;
+          ? `((resource_type = 'environment' AND resource_id = $1) OR (resource_type = 'folder' AND environment_id = $1::uuid))`
+          : `(resource_type = 'folder' AND environment_id = $1::uuid AND resource_id = ANY($2::text[]))`;
       const args = folderIds === 'all' ? [environmentId] : [environmentId, folderIds];
       const m = await pool.query(`DELETE FROM resource_members WHERE ${where}`, args);
       const i = await pool.query(
@@ -446,7 +527,7 @@ export class SharingStore {
         `SELECT role FROM resource_members
           WHERE principal = $1
             AND ((resource_type = 'environment' AND resource_id = $2)
-              OR (resource_type = 'folder' AND environment_id = $2)
+              OR (resource_type = 'folder' AND environment_id = $2::uuid)
               OR (resource_type = 'workspace' AND resource_id = $3))`,
         [principal, environmentId, workspaceId ?? '']
       );

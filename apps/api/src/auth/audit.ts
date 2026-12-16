@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AuditEntry } from '@mockora/shared';
+import { settingInt } from '../config.js';
 import { databaseEnabled, getPool } from '../db/pool.js';
 import { log } from '../ops/logger.js';
 
@@ -44,7 +45,18 @@ export class AuditLog {
   }
 
   async init(dataDir: string | null) {
-    if (databaseEnabled() || !dataDir) return;
+    if (databaseEnabled()) {
+      const days = settingInt('MOCKORA_AUDIT_RETENTION_DAYS') ?? 90;
+      if (days > 0) {
+        await getPool()
+          .query(`SELECT mockora_prune_audit($1)`, [days])
+          .catch((err) => {
+            log.warn('audit.prune_failed', { error: err instanceof Error ? err.message : String(err) });
+          });
+      }
+      return;
+    }
+    if (!dataDir) return;
     this.file = path.join(dataDir, 'mcp-audit.jsonl');
     try {
       const text = await readFile(this.file, 'utf8');
@@ -67,10 +79,12 @@ export class AuditLog {
     if (this.recent.length > KEEP) this.recent.splice(0, this.recent.length - KEEP);
     try {
       if (databaseEnabled()) {
+        const at = new Date(row.at);
+        await getPool().query(`SELECT mockora_ensure_audit_month($1)`, [at]);
         await getPool().query(
           `INSERT INTO mcp_audit (id, at, token_id, token_name, actor, tool, method, path, environment_id, status, result)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-          [row.id, new Date(row.at), row.tokenId, row.tokenName, row.actor, row.tool, row.method,
+          [row.id, at, row.tokenId, row.tokenName, row.actor, row.tool, row.method,
             row.path, row.environmentId, row.status, row.result]
         );
       } else if (this.file) {

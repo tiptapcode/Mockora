@@ -68,6 +68,24 @@ kubectl -n mockora port-forward svc/mockora-web 3000:3000
 
 Compose and Helm ship Postgres + Redis by default. Without `DATABASE_URL`, the API falls back to JSON files under `/data`.
 
+The chart runs **one Postgres primary**. It does not stream to a standby. Production should set `postgresql.enabled=false` and `externalDatabaseUrl` to a managed primary that has a replica and point-in-time recovery. The bundled chart takes a nightly logical dump instead (`postgresql.backup`, 03:15 UTC by default) onto its own volume.
+
+Restore a dump:
+
+```bash
+# Helm: copy the newest file out of the backup volume, then
+pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" mockora-YYYYMMDDTHHMMSSZ.dump
+```
+
+Compose (from a shell that can reach Postgres):
+
+```bash
+DATABASE_URL=postgres://mockora:<secret>@127.0.0.1:5432/mockora ./scripts/postgres-backup.sh ./backups
+DATABASE_URL=postgres://mockora:<secret>@127.0.0.1:5432/mockora ./scripts/postgres-restore.sh ./backups/mockora-YYYYMMDDTHHMMSSZ.dump
+```
+
+Migrations `001`–`015` are forward-only. `016` and `017` have reverse scripts under `apps/api/src/db/migrations/down/`. The API does not run those. Restore a dump rather than replaying them on a database that already has data.
+
 ## Notes
 
 - With **`MOCKORA_REDIS_AUTHORITY=1`** (Helm `api.redisAuthority`, default on), any healthy API pod can serve `/m/<envId>/...` for the same environment. Sequence, scenario, and cassette session transitions go through Redis Lua (fail-closed on Redis outage → `503` + `Retry-After`). Prefer the gateway path; do not rely on sticky routing for correctness.

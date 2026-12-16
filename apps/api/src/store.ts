@@ -150,9 +150,9 @@ export class EnvironmentStore {
       this.orgs = await this.repo.listOrganizations();
       this.workspaces = await this.repo.listWorkspaces();
       try {
-        await this.repo.rebuildRouteIndex();
+        await this.repo.repairRouteIndex();
       } catch {
-        // index rebuild is best-effort on boot
+        // repairing a missing route index is best-effort on boot
       }
       await this.bus.start(async (event) => {
         if (event.type === 'auth.revoked') {

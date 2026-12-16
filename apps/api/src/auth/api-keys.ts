@@ -29,7 +29,7 @@ function mapRow(row: any): AuthenticatedKey {
     scopes: Array.isArray(row.scopes) ? row.scopes : null,
     expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
     createdBy: row.created_by ?? null,
-    keyHash: row.key_hash
+    keyHash: row.key_hash ?? ''
   };
 }
 
@@ -158,8 +158,13 @@ export class ApiKeyStore {
     if (databaseEnabled()) {
       const res = await getPool().query(
         `SELECT id, name, key_prefix, role, organization_id, workspace_id, created_at,
-                last_used_at, key_hash, kind, scopes, expires_at, created_by
-         FROM api_keys ORDER BY created_at DESC`
+                last_used_at, kind, scopes, expires_at, created_by
+         FROM api_keys
+         WHERE ($1::text IS NULL OR kind = $1)
+           AND ($2::text IS NULL OR created_by = $2)
+         ORDER BY created_at DESC
+         LIMIT 500`,
+        [filter.kind ?? null, filter.createdBy ?? null]
       );
       all = res.rows.map(mapRow);
     } else {
