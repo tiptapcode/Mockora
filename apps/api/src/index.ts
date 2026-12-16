@@ -1300,7 +1300,7 @@ async function main() {
   app.delete(
     '/api/organizations/:id',
     policy({ role: 'admin', tokens: false }),
-    asyncHandler(async (req, res) => {
+    asyncHandler(async (req: AuthedRequest, res) => {
       const id = param(req.params.id, 'id');
       const owned = store
         .listWorkspaces(id)
@@ -1308,7 +1308,22 @@ async function main() {
       for (const env of owned) {
         await runtime.stop(env.id);
         await registry.unregister(env.id);
+        await cleanupShares(req, env.id, 'all');
       }
+      for (const ws of store.listWorkspaces(id)) {
+        await sharing.removeWorkspace(ws.id).catch((err) => {
+          log.warn('sharing.workspace_cleanup_failed', {
+            workspaceId: ws.id,
+            error: err instanceof Error ? err.message : String(err)
+          });
+        });
+      }
+      await sharing.removeOrganization(id).catch((err) => {
+        log.warn('sharing.organization_cleanup_failed', {
+          organizationId: id,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      });
       const ok = await store.deleteOrganization(id);
       if (!ok) {
         res.status(404).json({ error: 'Organization not found' });
@@ -1388,13 +1403,20 @@ async function main() {
   app.delete(
     '/api/workspaces/:id',
     policy({ role: 'editor', tokens: false }),
-    asyncHandler(async (req, res) => {
+    asyncHandler(async (req: AuthedRequest, res) => {
       const id = param(req.params.id, 'id');
       const owned = store.list(id);
       for (const env of owned) {
         await runtime.stop(env.id);
         await registry.unregister(env.id);
+        await cleanupShares(req, env.id, 'all');
       }
+      await sharing.removeWorkspace(id).catch((err) => {
+        log.warn('sharing.workspace_cleanup_failed', {
+          workspaceId: id,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      });
       const ok = await store.deleteWorkspace(id);
       if (!ok) {
         res.status(404).json({ error: 'Workspace not found' });

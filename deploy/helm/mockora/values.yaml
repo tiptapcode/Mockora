@@ -48,6 +48,14 @@ postgresql:
     limits:
       cpu: "1"
       memory: 1Gi
+  # Logical dumps of the bundled primary. This is not WAL archiving.
+  # A replicated primary belongs on a managed service (externalDatabaseUrl).
+  backup:
+    enabled: true
+    schedule: "15 3 * * *"
+    retentionDays: 14
+    size: 20Gi
+    storageClass: ""
 
 # Multi-pod cache sync (Redis pub/sub)
 redis:

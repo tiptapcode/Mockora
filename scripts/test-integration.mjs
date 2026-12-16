@@ -81,7 +81,7 @@ try {
     // A2 lease (Redis) and EN-42 fencing (Postgres) unit tests
     status = run(
       'npx',
-      ['tsx', '--test', 'src/gateway/env-lease.test.ts', 'src/db/fencing.test.ts'],
+      ['tsx', '--test', 'src/gateway/env-lease.test.ts', 'src/db/fencing.test.ts', 'src/db/data-layer.test.ts'],
       { env, cwd: path.join(root, 'apps/api') }
     );
   }

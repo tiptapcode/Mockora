@@ -72,6 +72,13 @@ postgresql:
     # existingSecret: mockora-postgres-credentials
   persistence:
     size: 50Gi
+  # Bundled Postgres is a single primary plus a nightly pg_dump.
+  # For a standby and point-in-time recovery, set postgresql.enabled=false
+  # and point externalDatabaseUrl at a managed primary.
+  backup:
+    enabled: true
+    retentionDays: 30
+    size: 50Gi
 
 redis:
   # Chart ships a single Redis replica. For MOCKORA_REDIS_AUTHORITY in production,

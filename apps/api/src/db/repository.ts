@@ -9,6 +9,7 @@ import {
   type Workspace
 } from '@mockora/shared';
 import type pg from 'pg';
+import { settingInt } from '../config.js';
 import { getPool } from './pool.js';
 
 /**
@@ -23,6 +24,31 @@ export type EnvPatch =
 
 export function resolvePatch(patch: EnvPatch, current: EnvironmentDefinition) {
   return typeof patch === 'function' ? patch(current) : patch;
+}
+
+/**
+ * Columns already stored beside `definition`. The JSON keeps routes, scripts,
+ * and the rest of the mock; name, port, order, and version stay in columns.
+ */
+export function persistedDefinition(env: EnvironmentDefinition): Record<string, unknown> {
+  const {
+    id: _id,
+    workspaceId: _workspaceId,
+    name: _name,
+    port: _port,
+    sortOrder: _sortOrder,
+    version: _version,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    ...rest
+  } = env;
+  return rest;
+}
+
+/** 0 or negative disables the cap. */
+function cassetteMaxRows() {
+  const n = settingInt('MOCKORA_CASSETTE_MAX_ROWS');
+  return n === undefined ? 100_000 : n;
 }
 
 /** URL slug; empty when the input has no ASCII letters or digits (the store then picks a unique one). */
@@ -155,6 +181,8 @@ export class ControlPlaneRepository {
         onDuplicate('workspace', row.id, row.name);
       }
     }
+    // name_key stays nullable so a legacy duplicate can keep NULL. The partial
+    // unique index already enforces uniqueness for every non-null key.
   }
 
   async ensureSeed() {
@@ -317,7 +345,7 @@ export class ControlPlaneRepository {
           `UPDATE environments
            SET sort_order = $2, definition = $3::jsonb, version = $5, updated_at = NOW()
            WHERE id = $1 AND workspace_id = $4`,
-          [id, i, JSON.stringify(next), workspaceId, next.version]
+          [id, i, JSON.stringify(persistedDefinition(next)), workspaceId, next.version]
         );
         moved.push(id);
       }
@@ -375,7 +403,7 @@ export class ControlPlaneRepository {
           env.name,
           env.port,
           env.sortOrder,
-          JSON.stringify(env),
+          JSON.stringify(persistedDefinition(env)),
           now
         ]
       );
@@ -428,7 +456,7 @@ export class ControlPlaneRepository {
         `UPDATE environments
          SET name = $2, port = $3, sort_order = $4, definition = $5::jsonb, version = $6, updated_at = NOW()
          WHERE id = $1`,
-        [id, next.name, next.port, next.sortOrder, JSON.stringify(next), next.version]
+        [id, next.name, next.port, next.sortOrder, JSON.stringify(persistedDefinition(next)), next.version]
       );
       await this.writeRouteIndex(client, next);
       await client.query('COMMIT');
@@ -507,6 +535,21 @@ export class ControlPlaneRepository {
     }
   }
 
+  /**
+   * Boot repair for environments that have no route rows yet (an upgrade from
+   * before the index, or a crashed write). A healthy database reads no documents.
+   */
+  async repairRouteIndex() {
+    const missing = await getPool().query<{ id: string }>(
+      `SELECT e.id FROM environments e
+       WHERE NOT EXISTS (SELECT 1 FROM route_index r WHERE r.environment_id = e.id)`
+    );
+    for (const row of missing.rows) {
+      const env = await this.getEnvironment(row.id);
+      if (env) await this.syncRouteIndex(env);
+    }
+  }
+
   async rebuildRouteIndex() {
     const envs = await this.listEnvironments();
     for (const env of envs) {
@@ -534,7 +577,9 @@ export class ControlPlaneRepository {
     if (query.q) {
       params.push(`%${query.q}%`);
       const i = params.length;
-      clauses.push(`(path ILIKE $${i} OR name ILIKE $${i} OR method ILIKE $${i})`);
+      // method is an equality filter above; ILIKE on it cannot use the btree
+      // and forced a sequential scan of every route.
+      clauses.push(`(path ILIKE $${i} OR name ILIKE $${i})`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     params.push(limit);
@@ -572,6 +617,23 @@ export class ControlPlaneRepository {
     });
   }
 
+  /** Drop sequences older than the cap, keeping the newest rows. */
+  private async trimCassette(client: pg.PoolClient, environmentId: string) {
+    const cap = cassetteMaxRows();
+    if (cap <= 0) return;
+    await client.query(
+      `DELETE FROM cassette_interactions
+        WHERE environment_id = $1
+          AND sequence IN (
+            SELECT sequence FROM cassette_interactions
+            WHERE environment_id = $1
+            ORDER BY sequence DESC
+            OFFSET $2
+          )`,
+      [environmentId, cap]
+    );
+  }
+
   /** Replace the whole cassette atomically (import / upload). */
   async putCassette(environmentId: string, document: CassetteDocument) {
     const doc = normalizeCassette(document);
@@ -582,13 +644,21 @@ export class ControlPlaneRepository {
         `DELETE FROM cassette_interactions WHERE environment_id = $1`,
         [environmentId]
       );
-      for (const interaction of doc.interactions) {
+      if (doc.interactions.length) {
         await client.query(
           `INSERT INTO cassette_interactions (environment_id, sequence, document)
-           VALUES ($1, $2, $3::jsonb)`,
-          [environmentId, interaction.sequence, JSON.stringify(interaction)]
+           SELECT $1, x.sequence, x.document
+           FROM jsonb_to_recordset($2::jsonb) AS x(sequence int, document jsonb)`,
+          [
+            environmentId,
+            JSON.stringify(doc.interactions.map((interaction) => ({
+              sequence: interaction.sequence,
+              document: interaction
+            })))
+          ]
         );
       }
+      await this.trimCassette(client, environmentId);
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
@@ -600,28 +670,17 @@ export class ControlPlaneRepository {
   }
 
   /**
-   * A2 / EN-42: append one recorded interaction. With a fencing token the
-   * insert only happens when no newer owner has advanced the fence, so a
-   * deposed owner's late write is rejected instead of interleaving.
+   * A2 / EN-42: append one recorded interaction. The fence row is locked
+   * FOR SHARE in the same transaction as the insert. A write with no token,
+   * or with an older token, is rejected once any owner has advanced the fence.
+   * advanceFence's upsert needs that row exclusively, so it waits until this
+   * append commits or rolls back.
    */
   async appendCassetteInteraction(
     environmentId: string,
     interaction: CassetteInteraction,
     fence?: number
   ) {
-    if (fence === undefined) {
-      await getPool().query(
-        `INSERT INTO cassette_interactions (environment_id, sequence, document)
-         VALUES ($1, $2, $3::jsonb)`,
-        [environmentId, interaction.sequence, JSON.stringify(interaction)]
-      );
-      return;
-    }
-    // N-4: check and insert are one transaction holding the fence row
-    // FOR SHARE. advanceFence's upsert needs that row exclusively, so it
-    // waits until this append commits or rolls back; an append that starts
-    // after the fence moved sees the new token and is rejected. No append
-    // with an older token can commit after a newer owner advanced the fence.
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
@@ -630,15 +689,16 @@ export class ControlPlaneRepository {
         [environmentId]
       );
       const current = fenceRow.rows[0] ? Number(fenceRow.rows[0].token) : undefined;
-      if (current !== undefined && current > fence) {
+      if (current !== undefined && (fence === undefined || current > fence)) {
         await client.query('ROLLBACK');
-        throw new StaleFenceError(environmentId, fence);
+        throw new StaleFenceError(environmentId, fence ?? current);
       }
       await client.query(
         `INSERT INTO cassette_interactions (environment_id, sequence, document)
          VALUES ($1, $2, $3::jsonb)`,
         [environmentId, interaction.sequence, JSON.stringify(interaction)]
       );
+      await this.trimCassette(client, environmentId);
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -713,7 +773,7 @@ export class ControlPlaneRepository {
        VALUES ($1, $2, $3, NOW())
        ON CONFLICT (environment_id) DO UPDATE
        SET token_hash = EXCLUDED.token_hash, token_prefix = EXCLUDED.token_prefix,
-           created_at = NOW()`,
+           updated_at = NOW()`,
       [environmentId, tokenHash, tokenPrefix]
     );
   }

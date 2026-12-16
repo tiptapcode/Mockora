@@ -52,6 +52,8 @@ and a description, and code reads values through its typed helpers.
 | `PG_POOL_MAX` | int | `20` | Postgres pool size. |
 | `PG_MIGRATE_RETRIES` | int | `30` | Attempts to reach Postgres for migrations at startup. |
 | `MOCKORA_JOURNAL_MAX_BYTES` | int | — | Per-environment request journal cap (min 1 MiB; default 64 MB). |
+| `MOCKORA_CASSETTE_MAX_ROWS` | int | `100000` | Newest cassette interactions kept per environment. 0 keeps every row. |
+| `MOCKORA_AUDIT_RETENTION_DAYS` | int | `90` | Drop mcp_audit month partitions older than this many days. 0 keeps every row. |
 
 ## Authentication
 

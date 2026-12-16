@@ -92,4 +92,98 @@ describe('SH-1 sharing store (file mode)', () => {
     assert.equal(higherShareRole(null, 'viewer'), 'viewer');
     assert.equal(higherShareRole(null, null), null);
   });
+
+  it('removeWorkspace drops memberships and revokes open invites for that workspace', async () => {
+    const open = await store.createOrGet(
+      base({
+        email: 'ws-clean@example.com',
+        resourceType: 'workspace',
+        resourceId: 'w-clean',
+        workspaceId: 'w-clean',
+        environmentId: null
+      })
+    );
+    assert.ok(
+      await store.accept(open.row.id, 'session:ws', {
+        resourceType: 'workspace',
+        resourceId: 'w-clean',
+        email: 'ws-clean@example.com',
+        environmentId: null,
+        workspaceId: 'w-clean',
+        organizationId: 'o1',
+        role: 'viewer',
+        addedBy: 'session:tim'
+      })
+    );
+    const other = await store.createOrGet(
+      base({
+        email: 'keep@example.com',
+        resourceType: 'workspace',
+        resourceId: 'w-keep',
+        workspaceId: 'w-keep',
+        environmentId: null
+      })
+    );
+    const out = await store.removeWorkspace('w-clean');
+    assert.equal(out.members, 1);
+    assert.equal(out.invitations, 0);
+    assert.equal(await store.member({ resourceType: 'workspace', resourceId: 'w-clean' }, 'session:ws'), null);
+    assert.equal(publicInvitation((await store.get(other.row.id))!).status, 'pending');
+  });
+
+  it('removeOrganization drops org-scoped memberships and revokes open invites', async () => {
+    const open = await store.createOrGet(
+      base({
+        email: 'org-clean@example.com',
+        organizationId: 'org-gone',
+        workspaceId: 'w-org',
+        resourceType: 'folder',
+        resourceId: 'f-org',
+        environmentId: 'e-org'
+      })
+    );
+    assert.ok(
+      await store.accept(open.row.id, 'session:org', {
+        resourceType: 'folder',
+        resourceId: 'f-org',
+        email: 'org-clean@example.com',
+        environmentId: 'e-org',
+        workspaceId: 'w-org',
+        organizationId: 'org-gone',
+        role: 'editor',
+        addedBy: 'session:tim'
+      })
+    );
+    const pending = await store.createOrGet(
+      base({
+        email: 'org-pending@example.com',
+        organizationId: 'org-gone',
+        workspaceId: 'w-org',
+        resourceType: 'folder',
+        resourceId: 'f-org2',
+        environmentId: 'e-org'
+      })
+    );
+    const out = await store.removeOrganization('org-gone');
+    assert.equal(out.members, 1);
+    assert.equal(out.invitations, 1);
+    assert.equal(publicInvitation((await store.get(pending.row.id))!).status, 'revoked');
+    assert.equal((await store.allMembers()).some((m) => m.organizationId === 'org-gone'), false);
+  });
+
+  it('allMembers returns every membership (file mode)', async () => {
+    const before = (await store.allMembers()).length;
+    const { row } = await store.createOrGet(base({ email: 'all@example.com', resourceId: 'f-all' }));
+    await store.accept(row.id, 'session:all', {
+      resourceType: 'folder',
+      resourceId: 'f-all',
+      email: 'all@example.com',
+      environmentId: 'e1',
+      workspaceId: 'w1',
+      organizationId: 'o1',
+      role: 'viewer',
+      addedBy: 'session:tim'
+    });
+    assert.ok((await store.allMembers()).length >= before + 1);
+  });
 });

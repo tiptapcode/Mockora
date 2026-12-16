@@ -78,6 +78,8 @@ export const SETTINGS = [
   { name: 'PG_POOL_MAX', kind: 'int', group: 'storage', default: '20', min: 1, description: 'Postgres pool size.' },
   { name: 'PG_MIGRATE_RETRIES', kind: 'int', group: 'storage', default: '30', min: 1, description: 'Attempts to reach Postgres for migrations at startup.' },
   { name: 'MOCKORA_JOURNAL_MAX_BYTES', kind: 'int', group: 'storage', min: 0, description: 'Per-environment request journal cap (min 1 MiB; default 64 MB).' },
+  { name: 'MOCKORA_CASSETTE_MAX_ROWS', kind: 'int', group: 'storage', default: '100000', min: 0, description: 'Newest cassette interactions kept per environment. 0 keeps every row.' },
+  { name: 'MOCKORA_AUDIT_RETENTION_DAYS', kind: 'int', group: 'storage', default: '90', min: 0, description: 'Drop mcp_audit month partitions older than this many days. 0 keeps every row.' },
 
   // ---- auth ----
   { name: 'MOCKORA_AUTH_REQUIRED', kind: 'bool', group: 'auth', description: 'Require a credential on the API.' },

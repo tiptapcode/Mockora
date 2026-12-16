@@ -18,10 +18,31 @@ jobs:
   test:
     name: Unit + integration tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
+    # Postgres so gated DB unit suites (fencing, data-layer) run under c8 and
+    # count toward codecov/patch. Redis covers the shared-authority unit tests.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mockora
+          POSTGRES_DB: mockora
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mockora -d mockora"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,6 +56,8 @@ jobs:
         env:
           # MCP live smoke (real API + stdio bundle) must run, never skip
           MOCKORA_REQUIRE_LIVE: "1"
+          MOCKORA_TEST_DATABASE_URL: postgres://mockora@127.0.0.1:5432/mockora
+          MOCKORA_TEST_REDIS_URL: redis://127.0.0.1:6379
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always()

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog } from './audit.js';
 
+delete process.env.DATABASE_URL;
+
 describe('AuditLog JSONL rotation (L5)', () => {
   it('rotates at the size cap and keeps only the configured number of files', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'mockora-audit-'));

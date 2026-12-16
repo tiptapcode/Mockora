@@ -52,7 +52,17 @@ const UNIQUE_CONSTRAINTS: Record<string, { reason: string; field: string; messag
     message: 'An organization with this name already exists'
   },
   environments_pkey: { reason: 'env_exists', field: 'id', message: 'An environment with this id already exists' },
+  idx_environments_port: {
+    reason: 'port_in_use',
+    field: 'port',
+    message: 'Another environment is already using this port'
+  },
   idx_invitations_open: {
+    reason: 'invitation_exists',
+    field: 'email',
+    message: 'This person already has an open invitation for this resource'
+  },
+  idx_invitations_open_ci: {
     reason: 'invitation_exists',
     field: 'email',
     message: 'This person already has an open invitation for this resource'

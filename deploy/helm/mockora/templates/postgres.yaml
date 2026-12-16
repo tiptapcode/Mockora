@@ -49,6 +49,9 @@ metadata:
     app.kubernetes.io/component: postgres
 spec:
   serviceName: {{ include "mockora.fullname" . }}-postgres
+  # One primary. A second replica here would be a second independent database,
+  # not a standby. Use a managed Postgres with a replica, and set
+  # postgresql.enabled=false plus externalDatabaseUrl.
   replicas: 1
   selector:
     matchLabels:
