@@ -22,6 +22,19 @@ describe('migration statement splitter', () => {
     assert.match(parts[1]!, /END \$\$/);
     assert.equal(parts[2], "SELECT 'a;b'");
   });
+
+  it('drops line comments so a commented CONCURRENTLY is not a statement', () => {
+    const sql = `
+      -- CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_x ON t(id);
+      CREATE INDEX IF NOT EXISTS idx_y ON t(id);
+      SELECT 'it''s fine; really';
+    `;
+    const parts = splitSql(sql);
+    assert.equal(parts.length, 2);
+    assert.match(parts[0]!, /^CREATE INDEX IF NOT EXISTS idx_y/);
+    assert.equal(parts[1], "SELECT 'it''s fine; really'");
+    assert.equal(parts.some((p) => /\bCONCURRENTLY\b/.test(p)), false);
+  });
 });
 
 describe('persisted environment document', () => {

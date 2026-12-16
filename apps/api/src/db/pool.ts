@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const { Pool } = pg;
 
 let pool: pg.Pool | null = null;
+let poolUrl: string | null = null;
 
 /** Desktop / local Electron always uses file storage — never Postgres. */
 export function isDesktopMode() {
@@ -23,12 +24,20 @@ export function getPool() {
   if (!databaseEnabled()) {
     throw new Error('DATABASE_URL is not set');
   }
+  const url = process.env.DATABASE_URL!;
+  // Tests swap DATABASE_URL between throwaway databases; rebuild when it changes.
+  if (pool && poolUrl !== url) {
+    void pool.end().catch(() => undefined);
+    pool = null;
+    poolUrl = null;
+  }
   if (!pool) {
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: url,
       max: Number(process.env.PG_POOL_MAX ?? 20),
       idleTimeoutMillis: 30_000
     });
+    poolUrl = url;
   }
   return pool;
 }
@@ -205,5 +214,6 @@ export async function closePool() {
   if (pool) {
     await pool.end();
     pool = null;
+    poolUrl = null;
   }
 }

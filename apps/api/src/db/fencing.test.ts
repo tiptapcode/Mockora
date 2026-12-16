@@ -54,6 +54,7 @@ gatedDescribe('fencing tokens on cassette writes (EN-42)', skip, () => {
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end();
+    delete process.env.DATABASE_URL;
   });
 
   it('a write with a stale token is rejected; the current owner writes fine', async () => {

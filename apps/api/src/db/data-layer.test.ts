@@ -36,6 +36,7 @@ gatedDescribe('data-layer migrations', skip, () => {
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end();
+    delete process.env.DATABASE_URL;
   });
 
   it('builds the search and audit indexes and drops the unused ones', async () => {
@@ -95,5 +96,216 @@ gatedDescribe('data-layer migrations', skip, () => {
       }),
       (err: unknown) => err instanceof StaleFenceError
     );
+  });
+
+  it('putCassette batch-inserts, trims to the cap, and fenced append keeps the newest rows', async () => {
+    process.env.MOCKORA_CASSETTE_MAX_ROWS = '3';
+    const { ControlPlaneRepository } = await import('./repository.js');
+    const repo = new ControlPlaneRepository();
+    await repo.ensureSeed();
+    const ws = (await repo.listWorkspaces())[0]!;
+    const env = await repo.createEnvironment(ws.id, { name: 'cassette-cap', port: 4889 });
+    const mk = (sequence: number) => ({
+      id: `txn_${sequence}`,
+      sequence,
+      state_required: '',
+      state_next: `s${sequence}`,
+      recordedAt: new Date().toISOString(),
+      request: { method: 'GET', path: `/p${sequence}`, headers: {}, body_hash: 'empty' },
+      response: { status: 200, headers: {}, body: 'x', bodyEncoding: 'utf8' as const }
+    });
+    await repo.putCassette(env.id, { interactions: [mk(1), mk(2), mk(3), mk(4), mk(5)] });
+    let doc = await repo.getCassette(env.id);
+    assert.equal(doc.interactions.length, 3);
+    assert.deepEqual(
+      doc.interactions.map((i) => i.sequence),
+      [3, 4, 5]
+    );
+    await repo.advanceFence(env.id, 2, 'owner-a');
+    await repo.appendCassetteInteraction(env.id, mk(6), 2);
+    doc = await repo.getCassette(env.id);
+    assert.equal(doc.interactions.length, 3);
+    assert.deepEqual(
+      doc.interactions.map((i) => i.sequence),
+      [4, 5, 6]
+    );
+    await repo.clearCassette(env.id);
+    assert.equal((await repo.getCassette(env.id)).interactions.length, 0);
+    delete process.env.MOCKORA_CASSETTE_MAX_ROWS;
+  });
+
+  it('repairRouteIndex backfills missing rows and searchRoutes filters by method and text', async () => {
+    const { createDefaultRoute } = await import('@mockora/shared');
+    const { ControlPlaneRepository } = await import('./repository.js');
+    const repo = new ControlPlaneRepository();
+    await repo.ensureSeed();
+    const ws = (await repo.listWorkspaces())[0]!;
+    const route = createDefaultRoute({
+      method: 'GET',
+      path: '/payments/checkout',
+      documentation: 'Checkout'
+    });
+    const env = await repo.createEnvironment(ws.id, {
+      name: 'routes',
+      port: 4890,
+      routes: [route]
+    });
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`DELETE FROM route_index WHERE environment_id = $1`, [env.id]);
+    await db.end();
+    await repo.repairRouteIndex();
+    const hits = await repo.searchRoutes({ q: 'checkout', workspaceId: ws.id, method: 'GET', limit: 10 });
+    assert.ok(hits.some((h) => h.routeId === route.id && h.path.includes('payments')));
+    await repo.rebuildRouteIndex();
+    await repo.setEnvToken(env.id, 'hash', 'mkr_ab');
+    assert.equal((await repo.getEnvToken(env.id))?.tokenPrefix, 'mkr_ab');
+  });
+
+  it('audit prune/init, record and filtered list use the partitioned table', async () => {
+    const { AuditLog } = await import('../auth/audit.js');
+    const audit = new AuditLog();
+    process.env.MOCKORA_AUDIT_RETENTION_DAYS = '30';
+    await audit.init(null);
+    const row = await audit.record({
+      tokenId: 'tok',
+      tokenName: 't',
+      actor: 'test',
+      tool: 'ping',
+      method: 'GET',
+      path: '/api/health',
+      environmentId: null,
+      status: 200,
+      result: 'ok'
+    });
+    const listed = await audit.list({ limit: 5, before: new Date(Date.now() + 60_000).toISOString() });
+    assert.ok(listed.some((e) => e.id === row.id));
+    delete process.env.MOCKORA_AUDIT_RETENTION_DAYS;
+  });
+
+  it('api key list filters by kind and createdBy in Postgres', async () => {
+    const { ApiKeyStore } = await import('../auth/api-keys.js');
+    const keys = new ApiKeyStore();
+    await keys.init({});
+    const created = await keys.create({
+      name: 'scoped',
+      role: 'viewer',
+      kind: 'personal',
+      createdBy: 'session:cov'
+    });
+    const id = created.key.id;
+    const byKind = await keys.list({ kind: 'personal' });
+    assert.ok(byKind.some((k) => k.id === id));
+    const byActor = await keys.list({ createdBy: 'session:cov' });
+    assert.ok(byActor.some((k) => k.id === id));
+    assert.equal((await keys.list({ kind: 'api-key', createdBy: 'session:cov' })).length, 0);
+  });
+
+  it('sharing removeWorkspace/removeOrganization cast UUIDs on the Postgres path', async () => {
+    const { SharingStore } = await import('../sharing/store.js');
+    const { hashInviteToken, newInviteToken } = await import('../sharing/routes.js');
+    const { ControlPlaneRepository } = await import('./repository.js');
+    const repo = new ControlPlaneRepository();
+    await repo.ensureSeed();
+    const org = (await repo.listOrganizations())[0]!;
+    const ws = (await repo.listWorkspaces(org.id))[0]!;
+    const sharing = new SharingStore();
+    await sharing.init(null);
+    const open = await sharing.createOrGet({
+      organizationId: org.id,
+      workspaceId: ws.id,
+      resourceType: 'workspace',
+      resourceId: ws.id,
+      environmentId: null,
+      email: 'db-share@example.com',
+      role: 'viewer',
+      invitedBy: 'session:tim',
+      inviterName: 'Tim',
+      tokenHash: hashInviteToken(newInviteToken()),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString()
+    });
+    assert.ok(
+      await sharing.accept(open.row.id, 'session:db', {
+        resourceType: 'workspace',
+        resourceId: ws.id,
+        email: 'db-share@example.com',
+        environmentId: null,
+        workspaceId: ws.id,
+        organizationId: org.id,
+        role: 'viewer',
+        addedBy: 'session:tim'
+      })
+    );
+    const pending = await sharing.createOrGet({
+      organizationId: org.id,
+      workspaceId: ws.id,
+      resourceType: 'workspace',
+      resourceId: ws.id,
+      environmentId: null,
+      email: 'db-pending@example.com',
+      role: 'editor',
+      invitedBy: 'session:tim',
+      inviterName: 'Tim',
+      tokenHash: hashInviteToken(newInviteToken()),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString()
+    });
+    const wsOut = await sharing.removeWorkspace(ws.id);
+    assert.ok(wsOut.members >= 1);
+    assert.equal(await sharing.member({ resourceType: 'workspace', resourceId: ws.id }, 'session:db'), null);
+    // reopen a membership under a fresh workspace so org cleanup has something to delete
+    const ws2 = await repo.createWorkspace({
+      name: `layer-share-${Date.now().toString(36)}`,
+      organizationId: org.id
+    });
+    const again = await sharing.createOrGet({
+      organizationId: org.id,
+      workspaceId: ws2.id,
+      resourceType: 'workspace',
+      resourceId: ws2.id,
+      environmentId: null,
+      email: 'db-org@example.com',
+      role: 'viewer',
+      invitedBy: 'session:tim',
+      inviterName: 'Tim',
+      tokenHash: hashInviteToken(newInviteToken()),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString()
+    });
+    await sharing.accept(again.row.id, 'session:org', {
+      resourceType: 'workspace',
+      resourceId: ws2.id,
+      email: 'db-org@example.com',
+      environmentId: null,
+      workspaceId: ws2.id,
+      organizationId: org.id,
+      role: 'viewer',
+      addedBy: 'session:tim'
+    });
+    const orgOut = await sharing.removeOrganization(org.id);
+    assert.ok(orgOut.members >= 1);
+    assert.ok((await sharing.allMembers()).every((m) => m.organizationId !== org.id));
+    void pending;
+  });
+
+  it('migrate is idempotent and rejects a drifted checksum', async () => {
+    await poolMod.migrate();
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`UPDATE schema_migrations SET checksum = 'drift' WHERE id = '017_search_and_audit_indexes'`);
+    await db.end();
+    const { MigrationDriftError } = poolMod;
+    await assert.rejects(poolMod.migrate(), (err: unknown) => err instanceof MigrationDriftError);
+    const fix = new pg.Client({ connectionString: url });
+    await fix.connect();
+    const sql = await import('node:fs/promises').then((fs) =>
+      fs.readFile(new URL('./migrations/017_search_and_audit_indexes.sql', import.meta.url), 'utf8')
+    );
+    const { createHash } = await import('node:crypto');
+    const checksum = createHash('sha256').update(sql).digest('hex');
+    await fix.query(`UPDATE schema_migrations SET checksum = $2 WHERE id = $1`, [
+      '017_search_and_audit_indexes',
+      checksum
+    ]);
+    await fix.end();
+    await poolMod.migrate();
   });
 });
